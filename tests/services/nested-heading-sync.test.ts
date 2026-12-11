@@ -232,6 +232,34 @@ describe("CardsService - cards from existing nested notes", () => {
     expect(AnkiConnectMock.requests.filter((r) => r.action === "deleteNotes")).toHaveLength(0);
   });
 
+  test("changing the context separator updates the original Anki note without changing its ID or source path", async () => {
+    const path = "notes/ssh client.md";
+    const content = "# SSH Arguments\n\n## Local Port Forward #card\n### `-L [bind:]lport:host:rport`\nForward local port to remote host.\n";
+    const settings = createSettings({ contextAwareMode: true, includeFilePath: true, sourceSupport: true });
+    const app = App.createConfigured__({ files: { [path]: content } });
+    const service = new CardsService(app as unknown as ObsidianApp, settings);
+    const notes = installAnkiStore();
+    const file = getFile(app, path);
+    expect(await execute(service, file)).toContain("Inserted successfully 1/1 cards.");
+    const [[id, original]] = [...notes.entries()];
+    const written = await app.vault.read(file);
+    expect(html(original.fields.Front).textContent).toContain("SSH Arguments > Local Port Forward");
+
+    settings.contextSeparator = " → ";
+    expect(await execute(service, file)).toContain("Updated successfully 1/1 cards.");
+    expect(notes.size).toBe(1);
+    const updated = notes.get(id);
+    expect(html(updated.fields.Front).textContent).toContain("SSH Arguments → Local Port Forward");
+    expect(html(updated.fields.Front).textContent).toContain("notes / ssh client");
+    expect(updated.fields.Back).toBe(original.fields.Back);
+    expect(updated.fields.Source).toBe(original.fields.Source);
+    expect(await app.vault.read(file)).toBe(written);
+    expect(updateRequests()[0].params.note.id).toBe(id);
+    expect(await execute(service, file)).toEqual(nothingToDo);
+    expect(AnkiConnectMock.requests.filter((r) => r.action === "addNotes")).toHaveLength(1);
+    expect(AnkiConnectMock.requests.filter((r) => r.action === "deleteNotes")).toHaveLength(0);
+  });
+
   test("distinguishes identical filenames in different folders and preserves literal path text", async () => {
     const paths = ["notes & recipes/شیر_برنج.md", "archive/شیر_برنج.md"];
     const content = "# آشپزی\n\n## مواد لازم #card\n- برنج\n";

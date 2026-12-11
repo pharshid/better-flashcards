@@ -49,7 +49,7 @@ For plain questions, a blank line ends the answer. Use a heading question when a
 
 With **Context-aware mode** enabled, the card question includes the headings that contain it. Heading levels can be skipped: an H3 inside an H1 still receives that H1 as context. Headings from an earlier, unrelated section are not included.
 
-**File path in context** adds the note's path above the question. A note at `notes/recipe.md` displays `notes / recipe`; the `.md` extension is omitted. The path is relative to the vault, so no computer-specific directory is shown. Ancestor headings and the question use the configured context separator, whose default is ` > `.
+**File path in context** adds the note's path above the question. A note at `notes/recipe.md` displays `notes / recipe`; the `.md` extension is omitted. The path is relative to the vault, so no computer-specific directory is shown. Ancestor headings and the question use the **Context separator** setting (Settings > Better Flashcards), whose default is ` > `. Change it directly in the plugin settings, for example to ` / `, ` → `, ` | `, or `<br>` for a line break. Spaces are preserved exactly, and an empty separator is allowed. The file path title still uses ` / ` between folder names. Run generation again to update existing cards in place.
 
 Both settings are enabled by default. Turn off **File path in context** to keep heading context without the path. Turn off **Context-aware mode** to show only the question. Path context works independently of **Source support** and does not require a different Anki note type.
 

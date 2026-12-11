@@ -311,6 +311,33 @@ describe("Parser - context aware mode", () => {
     expect(front.match(/&gt;/g)).toHaveLength(2);
   });
 
+  test.each([
+    ["tagged heading", "### Question #card\nAnswer\n", "Front"],
+    ["inline", "Question :: Answer\n", "Front"],
+    ["spaced", "Question #card-spaced\n", "Prompt"],
+    ["cloze", "Question ==Answer==\n", "Text"],
+  ])("uses the configured separator for %s cards", (_kind, cardSource, field) => {
+    const cards = generate("# Topic\n\n## Subtopic\n\n" + cardSource, {
+      contextAwareMode: true,
+      includeFilePath: false,
+      contextSeparator: " → ",
+    });
+    expect(cards).toHaveLength(1);
+    expect(cards[0].fields[field]).toContain("Topic → Subtopic → Question");
+  });
+
+  test.each([
+    [" / ", "Topic / Subtopic / What"],
+    [" | ", "Topic | Subtopic | What"],
+    ["<br>", "Topic<br>Subtopic<br>What"],
+    ["", "TopicSubtopicWhat"],
+  ])("renders custom separator %s without changing the answer", (separator, expected) => {
+    const cards = generate(file, { contextAwareMode: true, contextSeparator: separator });
+    expect(cards).toHaveLength(1);
+    expect(cards[0].fields.Front).toContain(expected);
+    expect(cards[0].fields.Back).toBe("<p>Answer</p>\n");
+  });
+
   test("omits context when contextAwareMode disabled", () => {
     const cards = generate(file);
     const front = htmlToPlainText(cards[0].fields["Front"]);

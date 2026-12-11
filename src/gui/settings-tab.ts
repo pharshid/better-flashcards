@@ -5,12 +5,29 @@ import { escapeRegExp } from "src/utils";
 import type { ISettings } from "src/conf/settings";
 import type ObsidianFlashcard from "../../main";
 
+const CONTEXT_SEPARATOR_NAME = "Context separator";
+const CONTEXT_SEPARATOR_DESCRIPTION =
+  'Separator between ancestor headings and the card question. Default: " > ". Spaces are preserved. Use <br> for a line break. The file path title is unchanged.';
+
 export class SettingsTab extends PluginSettingTab {
   plugin: ObsidianFlashcard;
 
   constructor(app: App, plugin: ObsidianFlashcard) {
     super(app, plugin);
     this.plugin = plugin;
+  }
+
+  private renderContextSeparator(setting: Setting): void {
+    setting.addText((text) => {
+      text
+        .setValue(this.plugin.settings.contextSeparator)
+        .setPlaceholder(" > ")
+        .onChange((value) => {
+          // Keep the configured string exactly as typed, including spaces.
+          this.plugin.settings.contextSeparator = value;
+          void this.plugin.saveData(this.plugin.settings);
+        });
+    });
   }
 
   getSettingDefinitions(): SettingDefinitionItem<keyof ISettings>[] {
@@ -67,6 +84,11 @@ export class SettingsTab extends PluginSettingTab {
         name: "Context-aware mode",
         desc: "Add the ancestor headings to the question of the flashcard.",
         control: { type: "toggle", key: "contextAwareMode" },
+      },
+      {
+        name: CONTEXT_SEPARATOR_NAME,
+        desc: CONTEXT_SEPARATOR_DESCRIPTION,
+        render: (setting) => this.renderContextSeparator(setting),
       },
       {
         name: "File path in context",
@@ -286,6 +308,12 @@ export class SettingsTab extends PluginSettingTab {
           void plugin.saveData(plugin.settings);
         })
       );
+
+    this.renderContextSeparator(
+      new Setting(containerEl)
+        .setName(CONTEXT_SEPARATOR_NAME)
+        .setDesc(CONTEXT_SEPARATOR_DESCRIPTION)
+    );
 
     new Setting(containerEl)
       .setName("File path in context")

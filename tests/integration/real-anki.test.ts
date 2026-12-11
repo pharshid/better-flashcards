@@ -109,6 +109,33 @@ live("Real AnkiConnect integration (disposable Flashcards QA profile only)", () 
     expect(await invoke<number[]>("findNotes", {query: `deck:"${deck}"`})).toHaveLength(3);
   }, 90000);
 
+  test("changes the context separator on an existing card through normal sync", async () => {
+    const path = "notes/ssh client.md";
+    const content = "# SSH Arguments " + runId + "\n\n## Local Port Forward #card\n### `-L [bind:]lport:host:rport`\nForward local port to remote host.\n";
+    const settings = createSettings({ deck, contextAwareMode: true, includeFilePath: true, codeHighlightSupport: false });
+    const app = App.createConfigured__({ files: { [path]: content } });
+    const service = new CardsService(app as unknown as ObsidianApp, settings);
+    const file = app.vault.getAbstractFileByPath(path) as TFile;
+    const run = () => service.execute(file as unknown as ObsidianTFile);
+    expect(await run()).toContain("Inserted successfully 1/1 cards.");
+    const written = await app.vault.read(file);
+    const id = Number(written.match(/\^(\d{13})/)?.[1]);
+    expect(id).toBeGreaterThan(0);
+    const before = (await anki.getCards([id]))[0];
+    expect(before.fields.Front.value).toContain("&gt; Local Port Forward");
+    settings.contextSeparator = " → ";
+    expect(await run()).toContain("Updated successfully 1/1 cards.");
+    const after = (await anki.getCards([id]))[0];
+    expect(after.noteId).toBe(id);
+    expect(after.cards).toEqual(before.cards);
+    expect(after.fields.Front.value).toContain(" → Local Port Forward");
+    expect(after.fields.Front.value).toContain("notes / ssh client");
+    expect(after.fields.Back.value).toBe(before.fields.Back.value);
+    expect(await app.vault.read(file)).toBe(written);
+    expect(await run()).toEqual(["Nothing to do. Everything is up to date"]);
+    console.log("LIVE CONTEXT SEPARATOR", { noteId: id, cards: after.cards, front: after.fields.Front.value });
+  }, 90000);
+
   test("repairs renamed fields on an existing note type without losing note values or card IDs", async () => {
     const front = `Field repair ${runId}`;
     const [noteId] = await anki.addCards([
