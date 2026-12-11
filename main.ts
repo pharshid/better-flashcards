@@ -1,5 +1,6 @@
 import { addIcon, Notice, Plugin, TFile } from "obsidian";
 import { ISettings } from "src/conf/settings";
+import { minimalCss } from "src/conf/themes";
 import { SettingsTab } from "src/gui/settings-tab";
 import { CardsService } from "src/services/cards";
 import { Anki } from "src/services/anki";
@@ -79,6 +80,8 @@ export default class ObsidianFlashcard extends Plugin {
       codeHighlightSupport: false,
       inlineID: false,
       contextSeparator: " > ",
+      cardTheme: "anki",
+      customCardCss: minimalCss,
       deck: "Default",
       folderBasedDeck: true,
       flashcardsTag: "card",

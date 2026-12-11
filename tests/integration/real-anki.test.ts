@@ -5,7 +5,8 @@ import type { App as ObsidianApp, TFile as ObsidianTFile } from "obsidian";
 import { CardsService } from "src/services/cards";
 import { Anki } from "src/services/anki";
 import { Flashcard } from "src/entities/flashcard";
-import { basicModelName } from "src/conf/constants";
+import { basicModelName, basicReversedModelName, clozeModelName, spacedModelName, sourceDeckExtension, codeDeckExtension } from "src/conf/constants";
+import { minimalCss, modernCss, obsidianCss } from "src/conf/themes";
 import { createSettings } from "../helpers/settings";
 import { setActiveDocument } from "../mocks/obsidian";
 import { request } from "node:http";
@@ -228,6 +229,75 @@ live("Real AnkiConnect integration (disposable Flashcards QA profile only)", () 
     expect(notes[1].fields.Back.value).toContain("حرارت را ملایم نگه دارید.");
     expect(notes[1].fields.Source.value).toContain("obsidian://open?");
     expect(notes[1].fields.Source.value).toContain("notes%2Fpersian-recipe.md");
+  }, 90000);
+
+  test("applies preset and custom CSS to existing note types and preserves notes, templates and manually styled models during sync", async () => {
+    const modelNames = await invoke<string[]>("modelNames");
+    const managedNames = [basicModelName, basicReversedModelName, clozeModelName, spacedModelName]
+      .flatMap((base) => ["", sourceDeckExtension].flatMap((source) => ["", codeDeckExtension].map((code) => base + source + code)));
+    // A selected theme is used for genuinely new models, never an update of an existing type.
+    const manualCss = ".card { background: #e8dfd3; color: #242424; }";
+    await invoke("updateModelStyling", { model: { name: basicModelName, css: manualCss } });
+    await anki.createModels(false, true, modernCss);
+    const readCss = async (name: string) => (await invoke<{ css: string }>("modelStyling", { modelName: name })).css;
+    expect(await readCss(basicModelName)).toBe(manualCss);
+    for (const name of managedNames.filter((name) => name.endsWith(codeDeckExtension) && !name.includes(sourceDeckExtension) && !modelNames.includes(name))) {
+      expect(await readCss(name)).toBe(modernCss);
+    }
+    const names = await invoke<string[]>("modelNames");
+    const managed = names.filter((name) => managedNames.includes(name));
+    expect(managed).toHaveLength(16);
+    const originalStyles = new Map<string, string>();
+    for (const name of names) originalStyles.set(name, await readCss(name));
+    const templates = await invoke<unknown>("modelTemplates", { modelName: basicModelName });
+    const fieldNames = await invoke<string[]>("modelFieldNames", { modelName: basicModelName });
+
+    const path = "notes/appearance.md";
+    const content = "# Appearance " + runId + "\n## Theme preview #card\nA sample answer with `inline code`.\n- Item one\n- Item two\n";
+    const settings = createSettings({ deck, cardTheme: "modern", contextAwareMode: true, includeFilePath: true, codeHighlightSupport: false, defaultAnkiTag: "obsidian" });
+    const app = App.createConfigured__({ files: { [path]: content } });
+    const service = new CardsService(app as unknown as ObsidianApp, settings);
+    const file = app.vault.getAbstractFileByPath(path) as TFile;
+    const run = () => service.execute(file as unknown as ObsidianTFile);
+    expect(await run()).toContain("Inserted successfully 1/1 cards.");
+    expect(await readCss(basicModelName)).toBe(manualCss);
+    const written = await app.vault.read(file);
+    const id = Number(written.match(/\^(\d{13})/)?.[1]);
+    expect(id).toBeGreaterThan(0);
+    const original = (await anki.getCards([id]))[0];
+    const schedule = async () => (await invoke<Array<Record<string, unknown>>>("cardsInfo", { cards: original.cards }))
+      .map(({ cardId, note, deckName, due, interval, factor, reps, lapses, type, queue }) =>
+        ({ cardId, note, deckName, due, interval, factor, reps, lapses, type, queue }));
+    const beforeSchedule = await schedule();
+    try {
+      for (const css of [minimalCss, modernCss, obsidianCss, manualCss + "\n.tag { color: teal; }"]) {
+        const result = await anki.applyTheme(css);
+        expect(result.failed).toEqual([]);
+        expect(result.updated.length + result.unchanged.length).toBe(managed.length);
+        for (const name of managed) expect(await readCss(name)).toBe(css);
+      }
+      const custom = manualCss + "\n.tag { color: teal; }";
+      const repeat = await anki.applyTheme(custom);
+      expect(repeat.updated).toEqual([]);
+      expect(repeat.unchanged).toHaveLength(16);
+      expect(repeat.failed).toEqual([]);
+      for (const name of names.filter((name) => !managedNames.includes(name))) {
+        expect(await readCss(name)).toBe(originalStyles.get(name));
+      }
+      expect(await invoke("modelTemplates", { modelName: basicModelName })).toEqual(templates);
+      expect(await invoke("modelFieldNames", { modelName: basicModelName })).toEqual(fieldNames);
+      expect(await run()).toEqual(["Nothing to do. Everything is up to date"]);
+      expect(await readCss(basicModelName)).toBe(custom);
+      expect((await anki.getCards([id]))[0]).toEqual(original);
+      expect(await schedule()).toEqual(beforeSchedule);
+      expect(await app.vault.read(file)).toBe(written);
+      console.log("LIVE THEME VERIFIED", { models: managed.length, themes: 4, noteId: id, cards: original.cards, scheduleUnchanged: true });
+    } finally {
+      // Restore QA profile CSS so the opt-in suite can be rerun independently.
+      for (const name of managed) {
+        await invoke("updateModelStyling", { model: { name, css: originalStyles.get(name) } });
+      }
+    }
   }, 90000);
 
 });

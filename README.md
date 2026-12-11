@@ -63,6 +63,20 @@ In `notes/recipe.md`, the first card shows `notes / recipe` above `Rice pudding 
 
 **Context-aware mode** and **File path in context** are enabled by default. Use **Context separator** in the plugin settings to customize the separator between headings and the question without editing the source. Turn off **File path in context** to show only heading context, or turn off **Context-aware mode** to show only the question. See [Cards from nested headings](docs/nested-heading-cards.md) for boundaries, existing-card updates, and a Persian example.
 
+## Card appearance
+
+Choose **Settings > Better Flashcards > Card appearance** to style Anki cards directly from Obsidian.
+
+- **Minimal** — neutral colors, subtle tags and clean typography.
+- **Modern** — a rounded card surface, blue accents and compact tags.
+- **Obsidian** — a muted violet palette inspired by Obsidian.
+- **Custom CSS** — paste or edit a complete Anki stylesheet, starting with Minimal.
+- **Keep Anki styling** (default) — retain existing styling and use the original stylesheet for new note types.
+
+The presets support light and dark modes, code, lists, and cloze highlights. Selecting a theme affects newly created note types. Click **Apply theme to Anki** to replace CSS on all existing Better Flashcards note types, including source/code variants. This does not replace Front/Back templates or change card fields, IDs or review scheduling. Normal generation never overwrites existing CSS, even if you have selected another theme. Back up any existing custom CSS before explicitly applying a theme.
+
+See [Card appearance guide](docs/card-appearance.md) for details.
+
 ## How to install
 
 ### From the community plugin store

@@ -1,4 +1,5 @@
 import { ISettings } from "src/conf/settings";
+import { minimalCss } from "src/conf/themes";
 
 export function createSettings(overrides: Partial<ISettings> = {}): ISettings {
   return {
@@ -8,6 +9,8 @@ export function createSettings(overrides: Partial<ISettings> = {}): ISettings {
     codeHighlightSupport: true,
     inlineID: false,
     contextSeparator: " > ",
+    cardTheme: "anki",
+    customCardCss: minimalCss,
     deck: "Default",
     folderBasedDeck: false,
     flashcardsTag: "card",

@@ -1,3 +1,5 @@
+import type { CardTheme } from "./themes";
+
 export interface ISettings {
   contextAwareMode: boolean;
   includeFilePath: boolean;
@@ -5,6 +7,8 @@ export interface ISettings {
   codeHighlightSupport: boolean;
   inlineID: boolean;
   contextSeparator: string;
+  cardTheme: CardTheme;
+  customCardCss: string;
   deck: string;
   folderBasedDeck: boolean;
   flashcardsTag: string;

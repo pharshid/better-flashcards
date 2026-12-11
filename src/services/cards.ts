@@ -8,6 +8,7 @@ import {
 } from "obsidian";
 import { Parser } from "src/services/parser";
 import { ISettings } from "src/conf/settings";
+import { getThemeCss } from "src/conf/themes";
 import { Card, AnkiNoteInfo } from "src/entities/card";
 import { arrayBufferToBase64 } from "src/utils";
 import { Regex } from "src/conf/regex";
@@ -39,7 +40,8 @@ export class CardsService {
     await this.anki.storeCodeHighlightMedias();
     await this.anki.createModels(
       this.settings.sourceSupport,
-      this.settings.codeHighlightSupport
+      this.settings.codeHighlightSupport,
+      getThemeCss(this.settings.cardTheme, this.settings.customCardCss)
     );
   }
 
@@ -83,7 +85,8 @@ export class CardsService {
         await this.anki.storeCodeHighlightMedias();
         await this.anki.createModels(
           this.settings.sourceSupport,
-          this.settings.codeHighlightSupport
+          this.settings.codeHighlightSupport,
+          getThemeCss(this.settings.cardTheme, this.settings.customCardCss)
         );
       }
       this.file = await this.app.vault.read(activeFile);

@@ -3,11 +3,21 @@ import type { SettingDefinitionItem } from "obsidian";
 import { Anki } from "src/services/anki";
 import { escapeRegExp } from "src/utils";
 import type { ISettings } from "src/conf/settings";
+import { getThemeCss, themeOptions } from "src/conf/themes";
+import type { CardTheme } from "src/conf/themes";
+import { noticeTimeout } from "src/conf/constants";
 import type ObsidianFlashcard from "../../main";
 
 const CONTEXT_SEPARATOR_NAME = "Context separator";
 const CONTEXT_SEPARATOR_DESCRIPTION =
   'Separator between ancestor headings and the card question. Default: " > ". Spaces are preserved. Use <br> for a line break. The file path title is unchanged.';
+
+const CARD_THEME_DESCRIPTION =
+  "Appearance for new Better Flashcards note types. Keep Anki styling is the default. To change existing cards, use Apply theme to Anki below.";
+const CUSTOM_CSS_DESCRIPTION =
+  "Paste or edit a complete Anki stylesheet. Only used when Custom CSS is selected; starts with the Minimal theme.";
+const APPLY_THEME_DESCRIPTION =
+  "Explicitly replace CSS on all existing Better Flashcards note types (including source and code variants). Other note types, card templates, contents, IDs and review history are not changed. Back up any custom styling you want to keep.";
 
 export class SettingsTab extends PluginSettingTab {
   plugin: ObsidianFlashcard;
@@ -27,6 +37,73 @@ export class SettingsTab extends PluginSettingTab {
           this.plugin.settings.contextSeparator = value;
           void this.plugin.saveData(this.plugin.settings);
         });
+    });
+  }
+
+  private renderCardTheme(setting: Setting): void {
+    setting.addDropdown((dropdown) => {
+      dropdown
+        .addOptions(themeOptions)
+        .setValue(this.plugin.settings.cardTheme)
+        .onChange((value) => {
+          if (!Object.prototype.hasOwnProperty.call(themeOptions, value)) return;
+          this.plugin.settings.cardTheme = value as CardTheme;
+          void this.plugin.saveData(this.plugin.settings);
+        });
+    });
+  }
+
+  private renderCustomCss(setting: Setting): void {
+    setting.controlEl.style.flexGrow = "1";
+    setting.addTextArea((text) => {
+      text.inputEl.rows = 12;
+      text.inputEl.style.width = "100%";
+      text.inputEl.style.fontFamily = "monospace";
+      text.setValue(this.plugin.settings.customCardCss)
+        .setPlaceholder(".card { /* your CSS */ }")
+        .onChange((value) => {
+          this.plugin.settings.customCardCss = value;
+          void this.plugin.saveData(this.plugin.settings);
+        });
+    });
+  }
+
+  private renderApplyTheme(setting: Setting): void {
+    setting.addButton((button) => {
+      button.setButtonText("Apply theme to Anki").onClick(async () => {
+        const { cardTheme, customCardCss } = this.plugin.settings;
+        if (cardTheme === "anki") {
+          new Notice("Current Anki styling is preserved. Select a theme to apply.");
+          return;
+        }
+        const css = getThemeCss(cardTheme, customCardCss);
+        if (!css) {
+          new Notice("Enter non-empty Custom CSS or choose a preset.");
+          return;
+        }
+        button.setDisabled(true);
+        try {
+          const result = await new Anki().applyTheme(css);
+          const total = result.updated.length + result.unchanged.length + result.failed.length;
+          if (!total) {
+            new Notice("No Better Flashcards note types exist yet. The selected theme will be used when you generate cards.", noticeTimeout);
+          } else if (result.failed.length) {
+            console.error("Better Flashcards: theme application failed for some note types", result.failed);
+            new Notice(
+              `Theme: ${result.updated.length} updated, ${result.unchanged.length} unchanged, ${result.failed.length} failed. ` +
+              result.failed.map(({ model, error }) => `${model}: ${error}`).join("; "),
+              noticeTimeout
+            );
+          } else {
+            new Notice(`Theme applied: ${result.updated.length} updated, ${result.unchanged.length} already up to date.`, noticeTimeout);
+          }
+        } catch (error) {
+          console.error(error);
+          new Notice(`Could not apply theme: ${error instanceof Error ? error.message : String(error)}`, noticeTimeout);
+        } finally {
+          button.setDisabled(false);
+        }
+      });
     });
   }
 
@@ -94,6 +171,15 @@ export class SettingsTab extends PluginSettingTab {
         name: "File path in context",
         desc: "Show the note path above the question when context-aware mode is enabled (for example, notes / recipe).",
         control: { type: "toggle", key: "includeFilePath" },
+      },
+      {
+        type: "group",
+        heading: "Card appearance",
+        items: [
+          { name: "Card theme", desc: CARD_THEME_DESCRIPTION, render: (setting) => this.renderCardTheme(setting) },
+          { name: "Custom CSS", desc: CUSTOM_CSS_DESCRIPTION, render: (setting) => this.renderCustomCss(setting) },
+          { name: "Apply theme to Anki", desc: APPLY_THEME_DESCRIPTION, render: (setting) => this.renderApplyTheme(setting) },
+        ],
       },
       {
         name: "Source support",
@@ -324,6 +410,11 @@ export class SettingsTab extends PluginSettingTab {
           void plugin.saveData(plugin.settings);
         })
       );
+
+    new Setting(containerEl).setName("Card appearance").setHeading();
+    this.renderCardTheme(new Setting(containerEl).setName("Card theme").setDesc(CARD_THEME_DESCRIPTION));
+    this.renderCustomCss(new Setting(containerEl).setName("Custom CSS").setDesc(CUSTOM_CSS_DESCRIPTION));
+    this.renderApplyTheme(new Setting(containerEl).setName("Apply theme to Anki").setDesc(APPLY_THEME_DESCRIPTION));
 
     new Setting(containerEl)
       .setName("Source support")

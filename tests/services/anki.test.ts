@@ -1,5 +1,6 @@
 import { Anki } from "src/services/anki";
 import { Flashcard } from "src/entities/flashcard";
+import { getThemeCss, minimalCss, modernCss, obsidianCss } from "src/conf/themes";
 import {
   basicModelName,
   basicReversedModelName,
@@ -261,6 +262,15 @@ describe("Anki - models", () => {
     expect(names).toEqual(expectedModelNames);
   });
 
+  test("uses the chosen CSS for newly created note types without updating existing styling", async () => {
+    installModelResponder();
+    await new Anki().createModels(true, true, modernCss);
+    const actions = multiSubActions();
+    expect(actions).toHaveLength(8);
+    expect(actions.every((action) => action.params.css === modernCss)).toBe(true);
+    expect(AnkiConnectMock.requests.some((request) => request.action === "updateModelStyling")).toBe(false);
+  });
+
   test("createModels with source support adds the Source field", async () => {
     installModelResponder();
     await expect(new Anki().createModels(true, false)).resolves.toEqual(
@@ -336,6 +346,88 @@ describe("Anki - models", () => {
     expect(names.slice(4).every((n) => n.includes(codeDeckExtension))).toBe(
       true,
     );
+  });
+});
+
+describe("Anki - card appearance", () => {
+  function installStyles(initial: Record<string, string>, failModel?: string) {
+    const styles = new Map(Object.entries(initial));
+    AnkiConnectMock.setResponder((request) => {
+      if (request.action === "modelNames") return { result: [...styles.keys()], error: null };
+      if (request.action === "modelStyling") return { result: { css: styles.get(request.params.modelName as string) }, error: null };
+      if (request.action === "updateModelStyling") {
+        const { name, css } = request.params.model as { name: string; css: string };
+        if (name === failModel) return { result: null, error: "Could not update model" };
+        styles.set(name, css);
+        return { result: null, error: null };
+      }
+      return { result: null, error: "Unexpected action" };
+    });
+    return styles;
+  }
+
+  test("presets are distinct stylesheets with dark mode, cloze and tag rules", () => {
+    expect(new Set([minimalCss, modernCss, obsidianCss]).size).toBe(3);
+    for (const css of [minimalCss, modernCss, obsidianCss]) {
+      expect(css).toContain(".nightMode");
+      expect(css).toContain(".night_mode");
+      expect(css).toContain(".card .cloze");
+      expect(css).toContain(".card .tag");
+      expect(css).toContain("inset-inline-end");
+      expect(css).not.toContain("#9F2BFF");
+    }
+    expect(getThemeCss("anki")).toBeUndefined();
+    expect(getThemeCss("minimal")).toBe(minimalCss);
+    expect(getThemeCss("modern")).toBe(modernCss);
+    expect(getThemeCss("obsidian")).toBe(obsidianCss);
+    expect(getThemeCss("custom", "  .card { color: red; }\n")).toBe("  .card { color: red; }\n");
+    expect(getThemeCss("custom", "  ")).toBeUndefined();
+  });
+
+  test("applies CSS only to the 16 exact managed note type names", async () => {
+    const managed = [basicModelName, basicReversedModelName, clozeModelName, spacedModelName]
+      .flatMap((base) => ["", sourceDeckExtension].flatMap((source) => ["", codeDeckExtension].map((code) => base + source + code)));
+    const unrelated = ["Basic", "Obsidian-personal", "Obsidian-basic-custom", "Obsidian-basic-code-source"];
+    const styles = installStyles(Object.fromEntries([...managed, ...unrelated].map((name) => [name, "old css"])));
+    styles.set(basicModelName, minimalCss);
+    const result = await new Anki().applyTheme(minimalCss);
+    expect(result.updated).toEqual(managed.filter((name) => name !== basicModelName));
+    expect(result.unchanged).toEqual([basicModelName]);
+    expect(result.failed).toEqual([]);
+    expect(unrelated.every((name) => styles.get(name) === "old css")).toBe(true);
+    expect(managed.every((name) => styles.get(name) === minimalCss)).toBe(true);
+    expect(AnkiConnectMock.requests.every((request) => ["modelNames", "modelStyling", "updateModelStyling"].includes(request.action))).toBe(true);
+  });
+
+  test("reports partial failures without overwriting unrelated styles", async () => {
+    const styles = installStyles({ [basicModelName]: "old", [clozeModelName]: "old", Basic: "personal" }, basicModelName);
+    const result = await new Anki().applyTheme(modernCss);
+    expect(result.updated).toEqual([clozeModelName]);
+    expect(result.failed).toEqual([{ model: basicModelName, error: "Could not update model" }]);
+    expect(styles.get(basicModelName)).toBe("old");
+    expect(styles.get("Basic")).toBe("personal");
+  });
+
+  test("leaves the collection unchanged when no managed note types exist", async () => {
+    installStyles({ Basic: "personal" });
+    expect(await new Anki().applyTheme(obsidianCss)).toEqual({ updated: [], unchanged: [], failed: [] });
+    expect(AnkiConnectMock.requests.map((request) => request.action)).toEqual(["modelNames"]);
+  });
+
+  test("rejects empty custom CSS before contacting Anki", async () => {
+    await expect(new Anki().applyTheme("  ")).rejects.toThrow("Enter non-empty Custom CSS");
+    expect(AnkiConnectMock.requests).toHaveLength(0);
+  });
+
+  test("does not report success when the read-back CSS differs", async () => {
+    AnkiConnectMock.setResponder((request) => {
+      if (request.action === "modelNames") return { result: [basicModelName], error: null };
+      if (request.action === "modelStyling") return { result: { css: "old" }, error: null };
+      return { result: null, error: null };
+    });
+    const result = await new Anki().applyTheme(minimalCss);
+    expect(result.updated).toEqual([]);
+    expect(result.failed[0].error).toContain("did not retain");
   });
 });
 

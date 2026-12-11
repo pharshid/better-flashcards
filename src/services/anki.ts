@@ -26,15 +26,62 @@ type AnkiConnectResponse<T> = {
 export class Anki {
   public async createModels(
     sourceSupport: boolean,
-    codeHighlightSupport: boolean
+    codeHighlightSupport: boolean,
+    themeCss?: string
   ) {
-    let models = this.getModels(sourceSupport, false);
+    let models = this.getModels(sourceSupport, false, themeCss);
     if (codeHighlightSupport) {
-      models = models.concat(this.getModels(sourceSupport, true));
+      models = models.concat(this.getModels(sourceSupport, true, themeCss));
     }
 
     const result = await this.invoke<unknown>("multi", 6, { actions: models });
     await this.ensureModelFields(models);
+    return result;
+  }
+
+  /**
+   * Only explicit theme application changes existing CSS. Exact known model
+   * names include source/code variants regardless of the current settings.
+   * Report partial failures without touching fields, templates or notes.
+   */
+  public async applyTheme(css: string): Promise<{
+    updated: string[];
+    unchanged: string[];
+    failed: Array<{ model: string; error: string }>;
+  }> {
+    if (typeof css !== "string" || !css.trim()) {
+      throw new Error("Enter non-empty Custom CSS or select a preset theme.");
+    }
+    const names = await this.invoke<string[]>("modelNames", 6);
+    if (!Array.isArray(names)) throw new Error("Anki did not return its note types.");
+    const managed = new Set(
+      [basicModelName, basicReversedModelName, clozeModelName, spacedModelName]
+        .flatMap((base) => ["", sourceDeckExtension]
+          .flatMap((source) => ["", codeDeckExtension].map((code) => base + source + code)))
+    );
+    const result = {
+      updated: [] as string[],
+      unchanged: [] as string[],
+      failed: [] as Array<{ model: string; error: string }>,
+    };
+    for (const name of names.filter((name) => managed.has(name))) {
+      try {
+        const current = await this.invoke<{ css: string }>("modelStyling", 6, { modelName: name });
+        if (!current || typeof current.css !== "string") {
+          throw new Error("Could not read the current CSS.");
+        }
+        if (current.css === css) {
+          result.unchanged.push(name);
+          continue;
+        }
+        await this.invoke<unknown>("updateModelStyling", 6, { model: { name, css } });
+        const verified = await this.invoke<{ css: string }>("modelStyling", 6, { modelName: name });
+        if (!verified || verified.css !== css) throw new Error("Anki did not retain the requested CSS.");
+        result.updated.push(name);
+      } catch (error) {
+        result.failed.push({ model: name, error: error instanceof Error ? error.message : String(error) });
+      }
+    }
     return result;
   }
 
@@ -426,7 +473,8 @@ export class Anki {
 
   private getModels(
     sourceSupport: boolean,
-    codeHighlightSupport: boolean
+    codeHighlightSupport: boolean,
+    themeCss?: string
   ): object[] {
     let sourceFieldContent = "";
     let codeScriptContent = "";
@@ -442,7 +490,7 @@ export class Anki {
       codeExtension = codeDeckExtension;
     }
 
-    const css =
+    const css = themeCss ??
       '.card {\r\n font-family: arial;\r\n font-size: 20px;\r\n text-align: center;\r\n color: black;\r\n background-color: white;\r\n}\r\n\r\n.tag::before {\r\n\tcontent: "#";\r\n}\r\n\r\n.tag {\r\n  color: white;\r\n  background-color: #9F2BFF;\r\n  border: none;\r\n  font-size: 11px;\r\n  font-weight: bold;\r\n  padding: 1px 8px;\r\n  margin: 0px 3px;\r\n  text-align: center;\r\n  text-decoration: none;\r\n  cursor: pointer;\r\n  border-radius: 14px;\r\n  display: inline;\r\n  vertical-align: middle;\r\n}\r\n .cloze { font-weight: bold; color: blue;}.nightMode .cloze { color: lightblue;}';
     const front = `{{Front}}\r\n<p class="tags">{{Tags}}</p>\r\n\r\n<script>\r\n    var tagEl = document.querySelector('.tags');\r\n    var tags = tagEl.innerHTML.split(' ');\r\n    var html = '';\r\n    tags.forEach(function(tag) {\r\n\tif (tag) {\r\n\t    var newTag = '<span class="tag">' + tag + '</span>';\r\n           html += newTag;\r\n    \t    tagEl.innerHTML = html;\r\n\t}\r\n    });\r\n    \r\n</script>${codeScriptContent}`;
     const back = `{{FrontSide}}\n\n<hr id=answer>\n\n{{Back}}${sourceFieldContent}`;
