@@ -74,6 +74,7 @@ export default class ObsidianFlashcard extends Plugin {
   private getDefaultSettings(): ISettings {
     return {
       contextAwareMode: true,
+      includeFilePath: true,
       sourceSupport: false,
       codeHighlightSupport: false,
       inlineID: false,

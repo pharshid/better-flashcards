@@ -1,5 +1,6 @@
 export interface ISettings {
   contextAwareMode: boolean;
+  includeFilePath: boolean;
   sourceSupport: boolean;
   codeHighlightSupport: boolean;
   inlineID: boolean;

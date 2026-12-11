@@ -23,7 +23,7 @@ export class CardsService {
   private anki: Anki;
 
   private updateFile: boolean;
-  private totalOffset: number;
+  private fileEdits: { start: number; end: number; length: number }[] = [];
   private file: string;
   private notifications: string[];
 
@@ -59,9 +59,9 @@ export class CardsService {
 
     // Init for the execute phase
     this.updateFile = false;
-    this.totalOffset = 0;
+    this.fileEdits = [];
     this.notifications = [];
-    const filePath = activeFile.basename;
+    const filePath = activeFile.path;
     const sourcePath = activeFile.path;
     const fileCachedMetadata = this.app.metadataCache.getFileCache(activeFile);
     const vaultName = this.app.vault.getName();
@@ -90,7 +90,7 @@ export class CardsService {
       }
       this.file = await this.app.vault.read(activeFile);
       if (!this.file.endsWith("\n")) {
-        this.file += "\n";
+        this.file += this.lineEnding();
       }
       globalTags = this.parseGlobalTags(this.file);
       const legacyLabels = this.parser.parseLegacyFlashcards(this.file);
@@ -135,6 +135,11 @@ export class CardsService {
           }
         }
       }
+
+      // A marker inside a heading answer can follow a blank line and still
+      // belong to a live card. Only unclaimed markers are orphaned.
+      const claimedIds = new Set(cards.map((card) => card.id));
+      cardsToDelete = cardsToDelete.filter((id) => !claimedIds.has(id));
 
       const hasWork =
         cardsToCreate.length ||
@@ -259,56 +264,91 @@ export class CardsService {
     }
   }
 
+  private lineEnding(): string {
+    return this.file.match(/\r?\n/)?.[0] ?? "\n";
+  }
+
+  /** Map a parser offset through every edit made since the original parse. */
+  private currentOffset(offset: number): number {
+    for (const edit of this.fileEdits) {
+      if (offset >= edit.end) {
+        offset += edit.length - (edit.end - edit.start);
+      } else if (offset > edit.start) {
+        offset = edit.start + edit.length;
+      }
+    }
+    return offset;
+  }
+
+  private replaceFileRange(start: number, end: number, replacement: string): void {
+    this.file = this.file.slice(0, start) + replacement + this.file.slice(end);
+    this.fileEdits.push({ start, end, length: replacement.length });
+  }
+
+  /** Remove a marker without consuming neighboring paragraphs or list items. */
+  private removeBlockMarker(offset: number, length: number): void {
+    const lineStart = this.file.lastIndexOf("\n", offset - 1) + 1;
+    const nextNewline = this.file.indexOf("\n", offset + length);
+    const lineEnd = nextNewline === -1 ? this.file.length : nextNewline;
+    const before = this.file.slice(lineStart, offset);
+    const after = this.file.slice(offset + length, lineEnd);
+    if (/^[ \t]*$/.test(before) && /^[ \t\r]*$/.test(after)) {
+      // Remove only this marker line, retaining blank lines on either side.
+      this.replaceFileRange(lineStart, nextNewline === -1 ? lineEnd : lineEnd + 1, "");
+    } else {
+      const spaces = /^[ \t\r]*$/.test(after) ? before.match(/[ \t]*$/)[0].length : 0;
+      this.replaceFileRange(offset - spaces, offset + length, "");
+    }
+    this.updateFile = true;
+  }
+
   private updateFrontmatter(frontmatter: FrontMatterCache, deckName: string) {
-    const cardsDeckLine = `cards-deck: ${deckName}\n`;
-    const frontmatterMatch = this.file.match(/^---\n([\s\S]*?)\n---/);
+    const newline = this.lineEnding();
+    const cardsDeckLine = `cards-deck: ${deckName}${newline}`;
+    const frontmatterMatch = this.file.match(/^---\r?\n([\s\S]*?)\r?\n---(?=\r?\n|$)/);
 
     if (frontmatterMatch) {
       if (!frontmatterMatch[0].match(this.regex.cardsDeckLine)) {
-        const oldBlock = frontmatterMatch[0];
-        const newBlock = oldBlock.replace(/\n---$/, `\n${cardsDeckLine}---`);
-        this.totalOffset += cardsDeckLine.length;
-        this.file = newBlock + this.file.substring(oldBlock.length);
+        const offset = frontmatterMatch[0].length - 3;
+        this.replaceFileRange(offset, offset, cardsDeckLine);
       }
     } else {
-      const newFrontmatter = `---\n${cardsDeckLine}---\n\n`;
-      this.totalOffset += newFrontmatter.length;
-      this.file = newFrontmatter + this.file;
+      this.replaceFileRange(0, 0, `---${newline}${cardsDeckLine}---${newline}${newline}`);
     }
   }
 
   private writeAnkiBlocks(cardsToCreate: Card[]) {
-    // Strip stale block IDs for cards being re-created
-    for (const card of cardsToCreate) {
+    const created = cardsToCreate.filter((card) => card.id !== null && !card.inserted);
+    // An unsuccessful recreation must leave its existing marker untouched.
+    for (const card of created) {
       if (card.oldId) {
-        const oldIdPattern = new RegExp(`\\n?\\^${card.oldId}\\s*`, "g");
-        const before = this.file.length;
-        this.file = this.file.replace(oldIdPattern, "");
-        this.totalOffset -= (before - this.file.length);
-        this.updateFile = true;
+        const start = this.currentOffset(card.initialOffset);
+        const end = this.currentOffset(card.endOffset);
+        const oldIdPattern = new RegExp(`\\^${card.oldId}(?=\\s|$)`, "g");
+        const markers = [...this.file.slice(start, end).matchAll(oldIdPattern)];
+        for (const marker of markers.reverse()) {
+          this.removeBlockMarker(start + marker.index, marker[0].length);
+        }
       }
     }
 
-    for (const card of cardsToCreate) {
-      if (card.id !== null && !card.inserted) {
-        let id = card.getIdFormat();
-        if (card instanceof Inlinecard) {
-          if (this.settings.inlineID) {
-            id = " " + id;
-          } else {
-            id = "\n" + id;
-          }
-        }
-        card.endOffset += this.totalOffset;
-        const offset = card.endOffset;
-
-        this.updateFile = true;
-        this.file =
-          this.file.substring(0, offset) +
-          id +
-          this.file.substring(offset, this.file.length + 1);
-        this.totalOffset += id.length;
+    for (const card of created) {
+      let offset = this.currentOffset(card.endOffset);
+      const newline = this.lineEnding();
+      const marker = card.getIdFormat().trim();
+      let id: string;
+      if (card instanceof Inlinecard && this.settings.inlineID) {
+        const start = this.currentOffset(card.initialOffset);
+        offset = start + this.file.slice(start, offset).trimEnd().length;
+        id = " " + marker;
+      } else if (offset === 0 || this.file[offset - 1] === "\n") {
+        id = marker + newline;
+      } else {
+        const hasNewlineAfter = /^\r?\n/.test(this.file.slice(offset));
+        id = newline + marker + (hasNewlineAfter ? "" : newline);
       }
+      this.replaceFileRange(offset, offset, id);
+      this.updateFile = true;
     }
   }
 
@@ -355,14 +395,10 @@ export class CardsService {
             await this.anki.deleteCards([id]);
             deletedCards++;
 
-            this.updateFile = true;
-            this.file =
-              this.file.substring(0, block["index"]) +
-              this.file.substring(
-                block["index"] + block[0].length,
-                this.file.length
-              );
-            this.totalOffset -= block[0].length;
+            this.removeBlockMarker(
+              this.currentOffset(block.index),
+              `^${id}`.length
+            );
             this.notifications.push(
               `Deleted successfully ${deletedCards}/${cards.length} cards.`
             );

@@ -69,6 +69,11 @@ export class SettingsTab extends PluginSettingTab {
         control: { type: "toggle", key: "contextAwareMode" },
       },
       {
+        name: "File path in context",
+        desc: "Show the note path above the question when context-aware mode is enabled (for example, notes / recipe).",
+        control: { type: "toggle", key: "includeFilePath" },
+      },
+      {
         name: "Source support",
         desc: "Add to every card the source, i.e. the link to the original card. NOTE: Old cards made without source support cannot be updated.",
         control: { type: "toggle", key: "sourceSupport" },
@@ -278,6 +283,16 @@ export class SettingsTab extends PluginSettingTab {
       .addToggle((toggle) =>
         toggle.setValue(plugin.settings.contextAwareMode).onChange((value) => {
           plugin.settings.contextAwareMode = value;
+          void plugin.saveData(plugin.settings);
+        })
+      );
+
+    new Setting(containerEl)
+      .setName("File path in context")
+      .setDesc("Show the note path above the question when context-aware mode is enabled (for example, notes / recipe).")
+      .addToggle((toggle) =>
+        toggle.setValue(plugin.settings.includeFilePath).onChange((value) => {
+          plugin.settings.includeFilePath = value;
           void plugin.saveData(plugin.settings);
         })
       );

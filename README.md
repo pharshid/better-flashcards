@@ -15,7 +15,8 @@ This plugin is a fork of [reuseman/flashcards-obsidian](https://github.com/reuse
 ✍️ Inline style with **Question::Answer**  
 ✍️ Inline style reversed with **Question:::Answer**  
 📃 Cloze with **==Highlight==** or **{Curly brackets}** or  **{2:Cloze}**   
-🧠 **Context-aware** mode  
+🧠 **Context-aware** mode with nested headings and automatic file-path titles\
+📑 Turn existing heading sections into cards, preserving lists and paragraphs\
 🏷️ Global and local **tags**  
 
 🔢 Support for **LaTeX**  
@@ -40,6 +41,27 @@ The following is a demo where the three main operations are shown:
 ## How to use it?
 
 The wiki explains in detail [how to use it](https://github.com/reuseman/flashcards-obsidian/wiki).
+
+### Cards from existing notes
+
+Add `#card` before or after a heading's question. Its section becomes the answer, including nested headings, lists, and paragraphs separated by blank lines:
+
+```markdown
+# Rice pudding
+
+## Ingredients #card
+- Rice: 1 cup
+- Milk: 1 litre
+
+## #card Preparation
+1. Soak the rice.
+
+2. Add the milk and simmer, stirring regularly.
+```
+
+In `notes/recipe.md`, the first card shows `notes / recipe` above `Rice pudding > Ingredients`. Its answer contains the ingredients list. The second card contains both preparation steps. The next heading at the same or a higher level, or the next card marker, ends the answer.
+
+**Context-aware mode** and **File path in context** are enabled by default. Turn off **File path in context** to show only heading context, or turn off **Context-aware mode** to show only the question. See [Cards from nested headings](docs/nested-heading-cards.md) for boundaries, existing-card updates, and a Persian example.
 
 ## How to install
 

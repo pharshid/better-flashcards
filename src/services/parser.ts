@@ -8,6 +8,7 @@ import { Spacedcard } from "src/entities/spacedcard";
 import { Clozecard } from "src/entities/clozecard";
 import { escapeMarkdown, escapeRegExp } from "src/utils";
 import { Card } from "src/entities/card";
+import { Heading, MarkdownStructure, headingTitle, parseTaggedCards, scanMarkdown } from "./markdown";
 
 export class Parser {
   private regex: Regex;
@@ -59,57 +60,46 @@ export class Parser {
     note: string,
     globalTags: string[] = []
   ): Flashcard[] {
-    const contextAware = this.settings.contextAwareMode;
-    let cards: Flashcard[] = [];
-    let headings: RegExpMatchArray[] = [];
-
-    if (contextAware) {
-      // https://regex101.com/r/agSp9X/4
-      headings = [...file.matchAll(this.regex.headingsRegex)];
-    }
-
-    note = this.substituteObsidianLinks(`[[${note}]]`, vault);
-    cards = cards.concat(
-      this.generateCardsWithTag(file, headings, deck, vault, note, globalTags)
-    );
-    cards = cards.concat(
-      this.generateInlineCards(file, headings, deck, vault, note, globalTags)
-    );
-    cards = cards.concat(
-      this.generateSpacedCards(file, headings, deck, vault, note, globalTags)
-    );
-    cards = cards.concat(
-      this.generateClozeCards(file, headings, deck, vault, note, globalTags)
-    );
-
-    // Filter out cards that are fully inside a code block, a math block or a math inline block
-    const codeBlocks = [...file.matchAll(this.regex.obsidianCodeBlock)];
     const mathBlocks = [...file.matchAll(this.regex.mathBlock)];
     const mathInline = [...file.matchAll(this.regex.mathInline)];
-    const blocksToFilter = [...codeBlocks, ...mathBlocks, ...mathInline];
-    const rangesToDiscard = blocksToFilter.map(x => ([x.index, x.index + x[0].length]))
-    cards = cards.filter(card => {
-      const cardRange = [card.initialOffset, card.endOffset];
-      const isInRangeToDiscard = rangesToDiscard.some(range => {
-        return (
-          cardRange[0] >= range[0] && cardRange[1] <= range[1]
-        );
-      });
-      return !isInRangeToDiscard;
-    });
+    const mathRanges = [...mathBlocks, ...mathInline].map(
+      (match): [number, number] => [match.index, match.index + match[0].length]
+    );
+    const structure = scanMarkdown(file, mathRanges);
+    const headings = structure.headings;
+    const isInNote = (card: Card) =>
+      !structure.ignoredRanges.some(
+        ([from, to]) => card.initialOffset >= from && card.initialOffset < to
+      ) && !mathRanges.some(
+        ([from, to]) => card.initialOffset >= from && card.endOffset <= to
+      );
 
+    const notePath = note.replace(/\\/g, "/").replace(/\.md$/i, "");
+    const source = '<a href="obsidian://open?vault=' + encodeURIComponent(vault) +
+      "&file=" + encodeURIComponent(notePath) + '.md">' + this.escapeHtml(notePath) + "</a>";
+
+    // Determine ownership before scanning section cards: embedded inline/cloze
+    // cards keep their own IDs, even when they occur before the section's ID.
+    let cards: Flashcard[] = [
+      ...this.generateInlineCards(file, headings, deck, vault, source, globalTags),
+      ...this.generateSpacedCards(file, headings, deck, vault, source, globalTags),
+      ...this.generateClozeCards(file, headings, deck, vault, source, globalTags),
+    ].filter(isInNote);
+    this.attachLegacyIds(file, cards);
+    cards.push(...this.generateCardsWithTag(
+      file, headings, deck, vault, source, globalTags, structure, cards
+    ));
+    cards = cards.filter(isInNote);
     cards.sort((a, b) => a.endOffset - b.endOffset);
 
-    const defaultAnkiTag = this.settings.defaultAnkiTag;
-    const frontmatter = file.match(/^---\n[\s\S]*?\n---/);
-    if (frontmatter && frontmatter.index === 0) {
-      const frontmatterEnd = frontmatter[0].length;
-      cards = cards.filter((card) => card.initialOffset >= frontmatterEnd);
-    }
-
-    if (defaultAnkiTag) {
-      for (const card of cards) {
-        card.tags.push(defaultAnkiTag);
+    const pathTitle = this.settings.contextAwareMode && this.settings.includeFilePath && notePath
+      ? '<p dir="auto">' + this.escapeHtml(notePath.split("/").filter(Boolean).join(" / ")) + "</p>\n"
+      : "";
+    for (const card of cards) {
+      if (this.settings.defaultAnkiTag) card.tags.push(this.settings.defaultAnkiTag);
+      if (pathTitle) {
+        const field = ["Front", "Prompt", "Text"].find((name) => name in card.fields);
+        if (field) card.fields[field] = pathTitle + card.fields[field];
       }
     }
 
@@ -124,45 +114,23 @@ export class Parser {
    * @param headingLevel The level of the first ancestor heading, i.e. the number of #.
    */
   private getContext(
-    headings: RegExpMatchArray[],
+    headings: Heading[],
     index: number,
     headingLevel: number
   ): string[] {
-    const context: string[] = [];
-    let currentIndex: number = index;
-    let goalLevel = 6;
-
-    let i = headings.length - 1;
-    // Get the level of the first heading before the index (i.e. above the current line)
-    if (headingLevel !== -1) {
-      // This is the case of a #flashcard in a heading
-      goalLevel = headingLevel - 1;
-    } else {
-      // Find first heading and its level
-      // This is the case of a #flashcard in a paragraph
-      for (i; i >= 0; i--) {
-        if (headings[i].index < currentIndex) {
-          currentIndex = headings[i].index;
-          goalLevel = headings[i][1].length - 1;
-
-          context.unshift(headings[i][2].trim());
-          break;
-        }
+    const ancestors: Heading[] = [];
+    for (const heading of headings) {
+      if (heading.offset > index) break;
+      while (ancestors.length && ancestors[ancestors.length - 1].level >= heading.level) {
+        ancestors.pop();
       }
+      ancestors.push(heading);
     }
-
-    // Search for the other headings
-    for (i; i >= 0; i--) {
-      const currentLevel = headings[i][1].length;
-      if (currentLevel == goalLevel && headings[i].index < currentIndex) {
-        currentIndex = headings[i].index;
-        goalLevel = currentLevel - 1;
-
-        context.unshift(headings[i][2].trim());
-      }
-    }
-
-    return context;
+    // A heading question replaces its previous sibling, even if levels were skipped.
+    return ancestors
+      .filter((heading) => headingLevel < 0 || heading.level < headingLevel)
+      .map((heading) => headingTitle(heading, this.settings.flashcardsTag))
+      .filter(Boolean);
   }
 
   /**
@@ -172,7 +140,7 @@ export class Parser {
    */
   private generateSpacedCards(
     file: string,
-    headings: RegExpMatchArray[],
+    headings: Heading[],
     deck: string,
     vault: string,
     note: string,
@@ -260,7 +228,7 @@ export class Parser {
    */
   private generateClozeCards(
     file: string,
-    headings: RegExpMatchArray[],
+    headings: Heading[],
     deck: string,
     vault: string,
     note: string,
@@ -344,7 +312,7 @@ export class Parser {
    */
   private generateInlineCards(
     file: string,
-    headings: RegExpMatchArray[],
+    headings: Heading[],
     deck: string,
     vault: string,
     note: string,
@@ -426,74 +394,68 @@ export class Parser {
    */
   private generateCardsWithTag(
     file: string,
-    headings: RegExpMatchArray[],
+    headings: Heading[],
     deck: string,
     vault: string,
     note: string,
-    globalTags: string[] = []
+    globalTags: string[],
+    structure: MarkdownStructure,
+    otherCards: Card[]
   ) {
-    const contextAware = this.settings.contextAwareMode;
     const cards: Flashcard[] = [];
-    const matches = [...file.matchAll(this.regex.flashscardsWithTag)];
-
+    const blocks = parseTaggedCards(
+      file,
+      structure,
+      this.settings.flashcardsTag,
+      this.parseLegacyFlashcards(file),
+      new Set(otherCards.filter((card) => card.inserted).map((card) => card.id)),
+      new Set(otherCards.map((card) => card.legacyBlockId).filter(Boolean))
+    );
     const embedMap = this.getEmbedMap();
 
-    for (const match of matches) {
-      const reversed: boolean =
-        match[3].trim().toLowerCase() ===
-        `#${this.settings.flashcardsTag}-reverse` ||
-        match[3].trim().toLowerCase() ===
-        `#${this.settings.flashcardsTag}/reverse`;
-      const headingLevel = match[1].trim().length !== 0 ? match[1].length : -1;
-      // Match.index - 1 because otherwise in the context there will be even match[1], i.e. the question itself
-      const context = contextAware
-        ? this.getContext(headings, match.index - 1, headingLevel).concat([])
-        : "";
-
-      const originalQuestion = match[2].trim();
-      let question = contextAware
-        ? [...context, match[2].trim()].join(
-          `${this.settings.contextSeparator}`
-        )
-        : match[2].trim();
-      let answer = match[5].trim();
-      let medias: string[] = this.getImageLinks(question);
-      medias = medias.concat(this.getImageLinks(answer));
-      medias = medias.concat(this.getAudioLinks(answer));
-
+    for (const block of blocks) {
+      const context = this.settings.contextAwareMode
+        ? this.getContext(headings, block.initialOffset - 1, block.headingLevel)
+        : [];
+      let question = [...context, block.question].join(this.settings.contextSeparator);
+      let answer = block.answer;
+      const medias = [
+        ...this.getImageLinks(question),
+        ...this.getImageLinks(answer),
+        ...this.getAudioLinks(answer),
+      ];
       answer = this.getEmbedWrapContent(embedMap, answer);
-
       question = this.parseLine(question, vault);
       answer = this.parseLine(answer, vault);
 
-      const initialOffset = match.index
-      const endingLine = match.index + match[0].length;
-      const tags: string[] = this.parseTags(match[4], globalTags);
-      const id: number = match[6] ? Number(match[6]) : -1;
-      const inserted: boolean = match[6] ? true : false;
       const fields: Record<string, string> = { Front: question, Back: answer };
-      if (this.settings.sourceSupport) {
-        fields["Source"] = note;
-      }
-      const containsCode = this.containsCode([question, answer]);
-
+      if (this.settings.sourceSupport) fields.Source = note;
       const card = new Flashcard(
-        id,
+        block.id,
         deck,
-        originalQuestion,
+        block.question,
         fields,
-        reversed,
-        initialOffset,
-        endingLine,
-        tags,
-        inserted,
+        block.kind === "reverse",
+        block.initialOffset,
+        block.endOffset,
+        this.parseTags(block.tags, globalTags),
+        block.id !== -1,
         medias,
-        containsCode
+        this.containsCode([question, answer])
       );
+      card.legacyBlockId = block.legacyBlockId;
       cards.push(card);
     }
-
     return cards;
+  }
+
+  /** File paths are literal text, never Markdown, HTML or Anki cloze syntax. */
+  private escapeHtml(text: string): string {
+    const entities: Record<string, string> = {
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+      "{": "&#123;", "}": "&#125;",
+    };
+    return text.replace(/[&<>"'{}]/g, (character) => entities[character]);
   }
 
   /**
@@ -663,7 +625,7 @@ export class Parser {
    */
   public parseLegacyFlashcards(file: string): Map<string, number> {
     const labels = new Map<string, number>();
-    const frontmatter = file.match(/^---\n([\s\S]*?)\n---/);
+    const frontmatter = file.match(/^---\r?\n([\s\S]*?)\r?\n---/);
     if (!frontmatter) {
       return labels;
     }
@@ -722,7 +684,7 @@ export class Parser {
     file: string,
     labels: Map<string, number>
   ): number[] {
-    const body = file.replace(/^---\n[\s\S]*?\n---/, "");
+    const body = file.replace(/^---\r?\n[\s\S]*?\r?\n---/, "");
     const missing: number[] = [];
     for (const [label, nid] of labels) {
       const marker = new RegExp(
