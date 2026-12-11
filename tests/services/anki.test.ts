@@ -198,8 +198,53 @@ describe("Anki - models", () => {
     spacedModelName,
   ];
 
+  function installModelResponder(
+    overrides: Record<string, string[]> = {},
+    templateOverrides: Record<string, Record<string, { Front: string; Back: string }>> = {}
+  ) {
+    const fields = new Map<string, string[]>();
+    AnkiConnectMock.setResponder((request) => {
+      if (request.action === "multi") {
+        const actions = request.params.actions as Array<{ action: string; params: { modelName: string; inOrderFields: string[] } }>;
+        for (const action of actions) {
+          if (action.action === "createModel") {
+            fields.set(action.params.modelName, [...(overrides[action.params.modelName] ?? action.params.inOrderFields)]);
+          }
+        }
+        return { result: actions.map((): null => null), error: null };
+      }
+      if (request.action === "modelNames") return { result: [...fields.keys()], error: null };
+      if (request.action === "modelFieldNames") return { result: fields.get(request.params.modelName as string) ?? null, error: null };
+      if (request.action === "modelTemplates") {
+        const name = request.params.modelName as string;
+        if (templateOverrides[name]) return { result: templateOverrides[name], error: null };
+        const current = fields.get(name) ?? [];
+        const source = current.length > (name.includes("-cloze") ? 2 : name.includes("-spaced") ? 1 : 2)
+          ? current.slice(name.includes("-cloze") ? 2 : name.includes("-spaced") ? 1 : 2).map((field) => `{{${field}}}`).join(" ")
+          : "";
+        const front = name.includes("-cloze") ? `{{cloze:${current[0]}}}` : `{{${current[0]}}}`;
+        const back = name.includes("-cloze")
+          ? `{{cloze:${current[0]}}} {{${current[1]}}} ${source}`
+          : name.includes("-spaced") ? `{{FrontSide}} ${source}` : `{{FrontSide}} {{${current[1]}}} ${source}`;
+        return { result: { Card: { Front: front, Back: back } }, error: null };
+      }
+      if (request.action === "modelFieldRename") {
+        const params = request.params as { modelName: string; oldFieldName: string; newFieldName: string };
+        fields.set(params.modelName, fields.get(params.modelName).map((field) => field === params.oldFieldName ? params.newFieldName : field));
+        return { result: null, error: null };
+      }
+      if (request.action === "modelFieldAdd") {
+        const params = request.params as { modelName: string; fieldName: string };
+        fields.get(params.modelName).push(params.fieldName);
+        return { result: null, error: null };
+      }
+      return { result: null, error: null };
+    });
+    return fields;
+  }
+
   test("createModels builds the four base models", async () => {
-    AnkiConnectMock.respondWith(modelCreationResults);
+    installModelResponder();
     await expect(new Anki().createModels(false, false)).resolves.toEqual(
       modelCreationResults,
     );
@@ -217,7 +262,7 @@ describe("Anki - models", () => {
   });
 
   test("createModels with source support adds the Source field", async () => {
-    AnkiConnectMock.respondWith(modelCreationResults);
+    installModelResponder();
     await expect(new Anki().createModels(true, false)).resolves.toEqual(
       modelCreationResults,
     );
@@ -231,9 +276,56 @@ describe("Anki - models", () => {
     expect(fields).toContain("Source");
   });
 
+
+  test("repairs renamed fields in place without dropping existing values", async () => {
+    const fields = installModelResponder({ [basicModelName]: ["Question", "Answer"] });
+    await new Anki().createModels(false, false);
+    expect(fields.get(basicModelName)).toEqual(["Front", "Back"]);
+    const renames = AnkiConnectMock.requests.filter((request) => request.action === "modelFieldRename");
+    expect(renames.map((request) => request.params)).toEqual([
+      { modelName: basicModelName, oldFieldName: "Question", newFieldName: "Front" },
+      { modelName: basicModelName, oldFieldName: "Answer", newFieldName: "Back" },
+    ]);
+  });
+
+  test("restores renamed fields and a missing Source field referenced by the template", async () => {
+    const modelName = `${basicModelName}${sourceDeckExtension}`;
+    const fields = installModelResponder(
+      { [modelName]: ["Question", "Answer"] },
+      { [modelName]: { Card: { Front: "{{Question}}", Back: "{{FrontSide}} {{Answer}} {{Source}}" } } }
+    );
+    await new Anki().createModels(true, false);
+    expect(fields.get(modelName)).toEqual(["Front", "Back", "Source"]);
+    expect(AnkiConnectMock.requests.filter((request) => request.action === "modelFieldRename").map((request) => request.params)).toEqual([
+      { modelName, oldFieldName: "Question", newFieldName: "Front" },
+      { modelName, oldFieldName: "Answer", newFieldName: "Back" },
+    ]);
+    expect(AnkiConnectMock.requests.filter((request) => request.action === "modelFieldAdd").map((request) => request.params)).toEqual([
+      { modelName, fieldName: "Source" },
+    ]);
+  });
+
+  test("repairs template-referenced fields while preserving unrelated custom fields", async () => {
+    const fields = installModelResponder({ [basicModelName]: ["Question", "Answer", "Personal"] });
+    await new Anki().createModels(false, false);
+    expect(fields.get(basicModelName)).toEqual(["Front", "Back", "Personal"]);
+  });
+
+  test("does not guess when a required field is missing from both the model and its template", async () => {
+    const fields = installModelResponder(
+      { [basicModelName]: ["Question", "Personal"] },
+      { [basicModelName]: { Card: { Front: "{{Question}}", Back: "{{Answer}}" } } }
+    );
+    await expect(new Anki().createModels(false, false)).rejects.toThrow(
+      'its template refers to "Answer", which is not present'
+    );
+    expect(fields.get(basicModelName)).toEqual(["Question", "Personal"]);
+    expect(AnkiConnectMock.requests.some((request) => request.action === "modelFieldRename" || request.action === "modelFieldAdd")).toBe(false);
+  });
+
   test("createModels with code highlight support doubles the models", async () => {
     const doubledResults = new Array(8).fill(null);
-    AnkiConnectMock.respondWith(doubledResults);
+    installModelResponder();
     await expect(new Anki().createModels(false, true)).resolves.toEqual(
       doubledResults,
     );

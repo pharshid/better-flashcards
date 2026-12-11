@@ -33,7 +33,121 @@ export class Anki {
       models = models.concat(this.getModels(sourceSupport, true));
     }
 
-    return this.invoke<unknown>("multi", 6, { actions: models });
+    const result = await this.invoke<unknown>("multi", 6, { actions: models });
+    await this.ensureModelFields(models);
+    return result;
+  }
+
+  /**
+   * Keep the plugin-owned note types compatible with the fields its cards use.
+   * Renaming an Anki field preserves its contents and card scheduling. Use the
+   * note type's own templates to identify renamed fields, preserving unrelated
+   * custom fields and failing safely when the mapping is ambiguous.
+   */
+  private async ensureModelFields(models: object[]): Promise<void> {
+    const modelNames = await this.invoke<string[]>("modelNames", 6);
+    if (!Array.isArray(modelNames)) {
+      throw new Error("Anki did not return its note type list. Check that AnkiConnect is up to date.");
+    }
+    for (const model of models) {
+      const params = (model as { params: { modelName: string; inOrderFields: string[] } }).params;
+      const modelName = params.modelName;
+      const expected = params.inOrderFields;
+      if (!modelNames.includes(modelName)) {
+        throw new Error(
+          `Anki note type "${modelName}" could not be created or found. Check Anki's Manage Note Types and try again.`
+        );
+      }
+
+      const actual = await this.invoke<string[]>("modelFieldNames", 6, { modelName });
+      if (!Array.isArray(actual)) {
+        throw new Error(
+          `Anki could not read the fields for note type "${modelName}". Open Manage Note Types in Anki and check that the note type exists.`
+        );
+      }
+      const missing = expected.filter((field) => !actual.includes(field));
+      if (!missing.length) continue;
+
+      const templates = await this.invoke<Record<string, { Front: string; Back: string }>>(
+        "modelTemplates", 6, { modelName }
+      );
+      const template = templates && Object.values(templates)[0];
+      if (!template || typeof template.Front !== "string" || typeof template.Back !== "string") {
+        throw new Error(
+          `Anki note type "${modelName}" is missing required fields: ${missing.join(", ")}. Current fields: ${actual.join(", ")}. Its card templates could not be inspected, so no fields were changed.`
+        );
+      }
+      const references = (html: string): string[] =>
+        [...html.matchAll(/\{\{\s*(?:cloze:)?([^{}:]+?)\s*\}\}/g)]
+          .map((match) => match[1].trim())
+          .filter((field) => field && field !== "Tags" && field !== "FrontSide");
+      const frontReferences = references(template.Front);
+      const backReferences = references(template.Back);
+      const inferred = new Map<string, string>();
+
+      if (expected.includes("Text")) {
+        const clozeField = /\{\{\s*cloze:([^{}]+?)\s*\}\}/.exec(template.Front)?.[1].trim()
+          ?? frontReferences[0];
+        if (clozeField) inferred.set("Text", clozeField);
+        const remaining = backReferences.filter((field) => field !== clozeField);
+        if (expected.includes("Source") && remaining.length) inferred.set("Source", remaining.pop());
+        if (expected.includes("Extra") && remaining.length) inferred.set("Extra", remaining[0]);
+      } else {
+        const frontField = expected.includes("Front") ? "Front" : "Prompt";
+        if (frontReferences[0]) inferred.set(frontField, frontReferences[0]);
+        const remaining = [...backReferences];
+        if (expected.includes("Source") && remaining.length) inferred.set("Source", remaining.pop());
+        if (expected.includes("Back") && remaining.length) inferred.set("Back", remaining[0]);
+      }
+
+      // Infer the renamed fields from Anki's own card templates. This lets us
+      // preserve unrelated custom fields instead of renaming them by position.
+      const renames: Array<[string, string]> = [];
+      const additions: string[] = [];
+      const claimedAliases = new Set<string>();
+      for (const field of missing) {
+        const alias = inferred.get(field);
+        if (!alias || claimedAliases.has(alias)) {
+          throw new Error(
+            `Anki note type "${modelName}" is missing required fields: ${missing.join(", ")}. Current fields: ${actual.join(", ")}. The card templates do not identify the missing fields safely; no fields were changed. Restore the required field names in Manage Note Types, then retry.`
+          );
+        }
+        claimedAliases.add(alias);
+        if (actual.includes(alias)) {
+          if (expected.includes(alias)) {
+            throw new Error(
+              `Anki note type "${modelName}" has conflicting field references. Expected: ${expected.join(", ")}. Actual: ${actual.join(", ")}. No fields were changed.`
+            );
+          }
+          renames.push([alias, field]);
+        } else if (alias === field) {
+          additions.push(field);
+        } else {
+          throw new Error(
+            `Anki note type "${modelName}" is missing required field "${field}"; its template refers to "${alias}", which is not present. Current fields: ${actual.join(", ")}. No fields were changed.`
+          );
+        }
+      }
+
+      for (const [oldFieldName, newFieldName] of renames) {
+        await this.invoke<unknown>("modelFieldRename", 6, {
+          modelName,
+          oldFieldName,
+          newFieldName,
+        });
+      }
+      for (const fieldName of additions) {
+        await this.invoke<unknown>("modelFieldAdd", 6, { modelName, fieldName });
+      }
+
+      const verified = await this.invoke<string[]>("modelFieldNames", 6, { modelName });
+      const stillMissing = expected.filter((field) => !verified.includes(field));
+      if (stillMissing.length) {
+        throw new Error(
+          `Anki note type "${modelName}" is still missing required fields: ${stillMissing.join(", ")}. Actual fields: ${verified.join(", ")}.`
+        );
+      }
+    }
   }
 
   public async createDeck(deckName: string): Promise<number> {

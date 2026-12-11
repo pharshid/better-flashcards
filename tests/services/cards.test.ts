@@ -217,17 +217,33 @@ describe("CardsService - deckNeedToBeChanged", () => {
 });
 
 describe("CardsService - setup", () => {
-  test("pings Anki and creates models", async () => {
+  test("pings Anki, creates models and validates their fields", async () => {
     const { cardsService } = setupService();
-    AnkiConnectMock.respondWith(null);
+    const models = new Map<string, string[]>();
+    AnkiConnectMock.setResponder((request) => {
+      if (request.action === "version") return { result: 6, error: null };
+      if (request.action === "retrieveMediaFile") return { result: null, error: null };
+      if (request.action === "multi") {
+        const actions = request.params.actions as Array<{ action: string; params: { modelName: string; inOrderFields: string[] } }>;
+        for (const action of actions) {
+          if (action.action === "createModel") models.set(action.params.modelName, action.params.inOrderFields);
+        }
+        return { result: actions.map((): null => null), error: null };
+      }
+      if (request.action === "modelNames") return { result: [...models.keys()], error: null };
+      if (request.action === "modelFieldNames") return { result: models.get(request.params.modelName as string), error: null };
+      return { result: null, error: null };
+    });
     await expect(cardsService.setup()).resolves.toBeUndefined();
     const actions = AnkiConnectMock.requests.map((r) => r.action);
-    expect(actions).toEqual([
+    expect(actions.slice(0, 4)).toEqual([
       "version",
       "retrieveMediaFile",
       "multi",
       "multi",
     ]);
+    expect(actions).toContain("modelNames");
+    expect(actions.filter((action) => action === "modelFieldNames")).toHaveLength(8);
   });
 });
 

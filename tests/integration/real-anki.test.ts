@@ -109,6 +109,49 @@ live("Real AnkiConnect integration (disposable Flashcards QA profile only)", () 
     expect(await invoke<number[]>("findNotes", {query: `deck:"${deck}"`})).toHaveLength(3);
   }, 90000);
 
+  test("repairs renamed fields on an existing note type without losing note values or card IDs", async () => {
+    const front = `Field repair ${runId}`;
+    const [noteId] = await anki.addCards([
+      new Flashcard(-1, deck, front, { Front: front, Back: "Existing answer must survive field repair." }, false, 0, 0, [], false, [], false),
+    ]);
+    expect(noteId).toBeGreaterThan(0);
+    const before = (await anki.getCards([noteId]))[0];
+    const originalCardIds = before.cards;
+
+    await invoke("modelFieldRename", { modelName: basicModelName, oldFieldName: "Front", newFieldName: "Question" });
+    await invoke("modelFieldRename", { modelName: basicModelName, oldFieldName: "Back", newFieldName: "Answer" });
+    expect(await invoke<string[]>("modelFieldNames", { modelName: basicModelName })).toEqual(["Question", "Answer"]);
+    const renamedTemplates = await invoke<Record<string, { Front: string; Back: string }>>("modelTemplates", { modelName: basicModelName });
+    expect(Object.values(renamedTemplates)[0].Front).toContain("{{Question}}");
+    expect(Object.values(renamedTemplates)[0].Back).toContain("{{Answer}}");
+    const renamed = (await anki.getCards([noteId]))[0];
+    expect(renamed.fields.Question.value).toBe(front);
+    expect(renamed.fields.Answer.value).toBe("Existing answer must survive field repair.");
+
+    const repairPath = "notes/model-field-repair.md";
+    const repairApp = App.createConfigured__({ files: { [repairPath]: `# New card ${runId} #card\nA newly synced answer.\n` } });
+    const repairService = new CardsService(
+      repairApp as unknown as ObsidianApp,
+      createSettings({ deck, codeHighlightSupport: false })
+    );
+    const repairFile = repairApp.vault.getAbstractFileByPath(repairPath) as TFile;
+    const repairResult = await repairService.execute(repairFile as unknown as ObsidianTFile);
+    expect(repairResult).toContain("Inserted successfully 1/1 cards.");
+    expect(await invoke<string[]>("modelFieldNames", { modelName: basicModelName })).toEqual(["Front", "Back"]);
+    const repairedTemplates = await invoke<Record<string, { Front: string; Back: string }>>("modelTemplates", { modelName: basicModelName });
+    expect(Object.values(repairedTemplates)[0].Front).toContain("{{Front}}");
+    expect(Object.values(repairedTemplates)[0].Back).toContain("{{Back}}");
+    const repaired = (await anki.getCards([noteId]))[0];
+    expect(repaired.noteId).toBe(noteId);
+    expect(repaired.cards).toEqual(originalCardIds);
+    expect(repaired.fields.Front.value).toBe(front);
+    expect(repaired.fields.Back.value).toBe("Existing answer must survive field repair.");
+    const newId = Number((await repairApp.vault.read(repairFile)).match(/\^(\d{13})/)?.[1]);
+    expect(newId).toBeGreaterThan(0);
+    expect((await anki.getCards([newId]))[0].fields.Back.value).toContain("A newly synced answer.");
+    console.log("LIVE MODEL REPAIR", { noteId, cardIds: repaired.cards, fields: Object.keys(repaired.fields), newId });
+  }, 90000);
+
   test("reports actual duplicate and unknown-model errors without losing a successful batch ID", async () => {
     const create = (front: string) => new Flashcard(-1, deck, front, {Front: front, Back: "Answer"}, false, 0, 0, [], false, [], false);
     const front = `Live duplicate ${runId}`;

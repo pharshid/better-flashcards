@@ -103,7 +103,9 @@ If an older version placed a heading card's ID after only the first paragraph or
 
 ## Troubleshooting rejected cards
 
-If generation reports that Anki rejected a card, version 1.2.1 includes the actual AnkiConnect error, target deck, and note type in the notice and developer console.
+If generation reports that Anki rejected a card, the plugin includes the actual AnkiConnect error, target deck, and note type in the notice and developer console.
+
+The plugin also checks the required fields on its managed Anki note types before syncing. If a field was simply renamed (for example, **Front** to **Question** and **Back** to **Answer**), it uses Anki's card templates to identify the renamed fields and restore the required names. Anki preserves the existing field contents, note IDs, and card IDs, and updates the corresponding template references. Unrelated custom fields are preserved. If the templates do not identify a safe repair, syncing stops with the actual field list rather than guessing.
 
 - **Cannot create note because it is a duplicate:** Search Anki's Browse window for the existing question. Keep the existing Anki note and its review history; check whether its original Obsidian ID marker is still present. The plugin does not automatically adopt or create duplicates.
 - **Model was not found:** Check the reported note type in Anki's Manage Note Types dialog. Version 1.2.1 fixes selecting a code-highlight note type when code highlighting is disabled.
