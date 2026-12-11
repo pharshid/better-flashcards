@@ -1,4 +1,4 @@
-import { AnkiCardPayload, AnkiNoteInfo, Card } from "src/entities/card";
+import { AnkiNoteInfo, Card } from "src/entities/card";
 import {
   sourceField,
   codeScript,
@@ -92,67 +92,72 @@ export class Anki {
     }
   }
 
-  public async addCards(cards: Card[]): Promise<number[]> {
-    const notes: AnkiCardPayload[] = [];
-    cards.forEach((card) => notes.push(card.getCard(false)));
-
+  /** Keep successful batch IDs and recover the real error for rejected notes. */
+  public async addCards(
+    cards: Card[],
+    onError: (index: number, message: string) => void = () => {}
+  ): Promise<number[]> {
+    const notes = cards.map((card) => card.getCard(false));
+    const ids: number[] = notes.map((): number => null);
+    let batch: AnkiConnectResponse<number[]>;
     try {
-      return await this.invokeAllowPartial("addNotes", 6, { notes });
-    } catch (batchErr) {
-      console.warn("Flashcards: batch addNotes failed, falling back to one-at-a-time:", batchErr);
-      const ids: number[] = [];
-      for (const note of notes) {
-        try {
-          const result = await this.invokeAllowPartial("addNotes", 6, { notes: [note] });
-          ids.push(result[0]);
-        } catch (e) {
-          console.warn("Flashcards: single addNote failed:", e);
-          ids.push(null);
-        }
-      }
+      batch = await this.invokeAllowPartial("addNotes", 6, { notes });
+    } catch (error) {
+      // A transport failure may happen after Anki committed the notes. Do not
+      // replay an ambiguous write or risk attaching an unrelated duplicate.
+      notes.forEach((_, index) => onError(index, String(error)));
       return ids;
     }
+
+    for (let index = 0; index < notes.length; index++) {
+      const id = batch.result?.[index];
+      if (typeof id === "number" && Number.isSafeInteger(id) && id > 0) {
+        ids[index] = id;
+        continue;
+      }
+      const detail = Array.isArray(batch.error) ? batch.error[index] : null;
+      if (detail) {
+        onError(index, String(detail));
+        continue;
+      }
+      // Standard AnkiConnect addNotes can return null with error:null. Its
+      // single-note action reports the actual reason (duplicate, model, etc.).
+      try {
+        const singleId = await this.invoke<number>("addNote", 6, { note: notes[index] });
+        if (typeof singleId === "number" && Number.isSafeInteger(singleId) && singleId > 0) {
+          ids[index] = singleId;
+        } else {
+          onError(index, typeof batch.error === "string" ? batch.error : "Anki returned no note ID.");
+        }
+      } catch (error) {
+        onError(index, error instanceof Error ? error.message : String(error));
+      }
+    }
+    return ids;
   }
 
   private invokeAllowPartial(
     action: string,
     version = 6,
     params: Record<string, unknown> = {}
-  ): Promise<number[]> {
+  ): Promise<AnkiConnectResponse<number[]>> {
     return new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
       xhr.addEventListener("error", () => reject(new Error("failed to issue request")));
       xhr.addEventListener("load", () => {
         try {
           const response = JSON.parse(xhr.responseText) as AnkiConnectResponse<number[]>;
-          if (response.error) {
-            if (Array.isArray(response.error)) {
-              response.error.forEach((e: unknown, i: number) => {
-                if (e !== null) {
-                  const notes = params["notes"] as
-                    | AnkiCardPayload[]
-                    | undefined;
-                  const noteName =
-                    notes?.[i]?.fields?.["Front"] ||
-                    notes?.[i]?.fields?.["Text"] ||
-                    "unknown";
-                  console.warn(
-                    `Flashcards: addNote failed for "${noteName}": ${String(e)}`
-                  );
-                }
-              });
-            } else {
-              console.warn("Flashcards: addNotes error:", response.error);
-            }
-            if (Array.isArray(response.result)) {
-              resolve(response.result);
-              return;
-            }
-            throw new Error(typeof response.error === "string" ? response.error : JSON.stringify(response.error));
+          if (!response || !Object.prototype.hasOwnProperty.call(response, "result") ||
+            !Object.prototype.hasOwnProperty.call(response, "error") ||
+            (response.result !== null && !Array.isArray(response.result))) {
+            throw new Error("AnkiConnect returned an invalid addNotes response");
           }
-          resolve(response.result);
-        } catch (e) {
-          reject(e instanceof Error ? e : new Error(String(e)));
+          if (Array.isArray(response.result) && response.result.length !== (params.notes as unknown[]).length) {
+            throw new Error("AnkiConnect returned an unexpected number of note IDs; check Anki before retrying");
+          }
+          resolve(response);
+        } catch (error) {
+          reject(error instanceof Error ? error : new Error(String(error)));
         }
       });
       xhr.open("POST", "http://127.0.0.1:8765");

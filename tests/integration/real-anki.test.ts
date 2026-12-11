@@ -1,0 +1,163 @@
+/** @jest-environment jsdom */
+import "obsidian-test-mocks/jest-setup";
+import { App, TFile } from "obsidian-test-mocks/obsidian";
+import type { App as ObsidianApp, TFile as ObsidianTFile } from "obsidian";
+import { CardsService } from "src/services/cards";
+import { Anki } from "src/services/anki";
+import { Flashcard } from "src/entities/flashcard";
+import { basicModelName } from "src/conf/constants";
+import { createSettings } from "../helpers/settings";
+import { setActiveDocument } from "../mocks/obsidian";
+import { request } from "node:http";
+
+// Real AnkiConnect transport. Only the Obsidian vault/DOM are mocked.
+function post(body: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const req = request("http://127.0.0.1:8765", {
+      method: "POST",
+      headers: { "Content-Type": "text/plain;charset=UTF-8" },
+    }, (res) => {
+      let text = "";
+      res.setEncoding("utf8");
+      res.on("data", (part: string) => { text += part; });
+      res.on("end", () => resolve(text));
+      res.on("error", reject);
+    });
+    req.setTimeout(30000, () => req.destroy(new Error("AnkiConnect timed out")));
+    req.on("error", reject);
+    req.end(body);
+  });
+}
+class LiveXHR {
+  responseText = "";
+  private listeners: Record<string, Array<() => void>> = {};
+  addEventListener(event: string, handler: () => void) {
+    (this.listeners[event] ??= []).push(handler);
+  }
+  open(method: string, url: string) {
+    if (method !== "POST" || url !== "http://127.0.0.1:8765") throw new Error("Unexpected endpoint");
+  }
+  send(body: string) {
+    void post(body).then((text) => {
+      this.responseText = text;
+      for (const handler of this.listeners.load ?? []) handler();
+    }, () => {
+      for (const handler of this.listeners.error ?? []) handler();
+    });
+  }
+}
+async function invoke<T>(action: string, params: Record<string, unknown> = {}): Promise<T> {
+  const response = JSON.parse(await post(JSON.stringify({ action, version: 6, params }))) as {result: T; error: string | null};
+  if (response.error) throw new Error(`${action}: ${response.error}`);
+  return response.result;
+}
+
+const live = process.env.BETTER_FLASHCARDS_LIVE_ANKI === "1" ? describe : describe.skip;
+live("Real AnkiConnect integration (disposable Flashcards QA profile only)", () => {
+  const runId = Date.now();
+  const deck = `Flashcards QA::${runId}`;
+  const originalXHR = globalThis.XMLHttpRequest;
+  const anki = new Anki();
+  beforeAll(async () => {
+    // Never use these integration tests against a normal study profile.
+    expect(await invoke<string>("getActiveProfile")).toBe("Flashcards QA");
+    Object.assign(globalThis, {XMLHttpRequest: LiveXHR});
+    setActiveDocument();
+  });
+  afterAll(() => { Object.assign(globalThis, {XMLHttpRequest: originalXHR}); });
+
+  test("creates three heading cards, regenerates without duplicates, then updates the same note IDs", async () => {
+    const path = "notes/recipe.md";
+    const contents = `# Rice pudding ${runId}\n\n## Ingredients #card\n- Rice\n- Milk\n\n## #card Preparation\n1. Soak rice.\n\n2. Cook with milk.\n\n# Biology ${runId}\n\n## Cells #card\nCells are the basic units of life.\n\n### Structure\n- Membrane\n- Cytoplasm\n`;
+    const app = App.createConfigured__({files: {[path]: contents}});
+    const service = new CardsService(app as unknown as ObsidianApp, createSettings({deck, contextAwareMode: true, includeFilePath: true, codeHighlightSupport: false}));
+    const file = app.vault.getAbstractFileByPath(path) as TFile;
+    const run = () => service.execute(file as unknown as ObsidianTFile);
+    const result = await run();
+    console.log("LIVE CREATE", result);
+    expect(result).toContain("Inserted successfully 3/3 cards.");
+    const written = await app.vault.read(file);
+    const ids = [...written.matchAll(/\^(\d{13})/g)].map((match) => Number(match[1]));
+    expect(ids).toHaveLength(3);
+    const notes = await anki.getCards(ids);
+    expect(notes).toHaveLength(3);
+    expect(notes[0].fields.Front.value).toContain("notes / recipe");
+    expect(notes[0].fields.Back.value).toContain("<ul>");
+    expect(notes[1].fields.Back.value).toContain("Cook with milk");
+    expect(notes[2].fields.Back.value).toContain("Cytoplasm");
+    expect(await run()).toEqual(["Nothing to do. Everything is up to date"]);
+    await app.vault.modify(file, written.replace("Cook with milk.", "Cook gently with milk."));
+    const updated = await run();
+    console.log("LIVE UPDATE", updated);
+    expect(updated).toContain("Updated successfully 1/1 cards.");
+    const updatedNotes = await anki.getCards(ids);
+    expect(updatedNotes[1].fields.Back.value).toContain("Cook gently with milk");
+    expect(updatedNotes.map((n) => n.noteId)).toEqual(ids);
+    expect(updatedNotes.map((n) => n.cards)).toEqual(notes.map((n) => n.cards));
+    expect(await invoke<number[]>("findNotes", {query: `deck:"${deck}"`})).toHaveLength(3);
+    console.log("LIVE VERIFIED IDs", ids, "card IDs", notes.map((n) => n.cards));
+    // Simulate an existing Anki collection with the original unsynced Markdown.
+    // Never force duplicates or infer ownership of an existing card.
+    const duplicateApp = App.createConfigured__({files: {[path]: contents}});
+    const duplicateService = new CardsService(duplicateApp as unknown as ObsidianApp, createSettings({deck, contextAwareMode: true, includeFilePath: true, codeHighlightSupport: false}));
+    const duplicateFile = duplicateApp.vault.getAbstractFileByPath(path) as TFile;
+    const duplicateResult = await duplicateService.execute(duplicateFile as unknown as ObsidianTFile);
+    console.log("LIVE ALL DUPLICATES", duplicateResult);
+    expect(duplicateResult).toContain("Inserted successfully 0/3 cards.");
+    expect(duplicateResult.filter((message) => /cannot create note because it is a duplicate/i.test(message))).toHaveLength(3);
+    expect(await duplicateApp.vault.read(duplicateFile)).toBe(contents);
+    expect(await invoke<number[]>("findNotes", {query: `deck:"${deck}"`})).toHaveLength(3);
+  }, 90000);
+
+  test("reports actual duplicate and unknown-model errors without losing a successful batch ID", async () => {
+    const create = (front: string) => new Flashcard(-1, deck, front, {Front: front, Back: "Answer"}, false, 0, 0, [], false, [], false);
+    const front = `Live duplicate ${runId}`;
+    const original = create(front);
+    const [existingId] = await anki.addCards([original]);
+    expect(existingId).toBeGreaterThan(0);
+    const invalid = create("Missing model test");
+    invalid.modelName = "Flashcards QA intentionally nonexistent note type";
+    const errors = new Map<number, string>();
+    const ids = await anki.addCards([create(front), create(front + " unique"), invalid], (index, error) => { errors.set(index, error); });
+    console.log("LIVE PARTIAL", ids, [...errors.entries()]);
+    expect(ids[0]).toBeNull();
+    expect(ids[1]).toBeGreaterThan(0);
+    expect(ids[2]).toBeNull();
+    expect(errors.get(0)).toMatch(/duplicat/i);
+    expect(errors.get(2)).toMatch(/model|note type/i);
+    expect((await anki.getCards([existingId, ids[1]])).map((n) => n.noteId)).toEqual([existingId, ids[1]]);
+  }, 90000);
+
+  test("handles inline code with highlighting disabled", async () => {
+    const path = "notes/code.md";
+    const app = App.createConfigured__({files: {[path]: `# Code ${runId} #card\nUse \`printf\` here.\n`}});
+    const service = new CardsService(app as unknown as ObsidianApp, createSettings({deck, codeHighlightSupport: false}));
+    const file = app.vault.getAbstractFileByPath(path) as TFile;
+    const result = await service.execute(file as unknown as ObsidianTFile);
+    console.log("LIVE CODE", result);
+    expect(result).toContain("Inserted successfully 1/1 cards.");
+    const id = Number((await app.vault.read(file)).match(/\^(\d{13})/)?.[1]);
+    const note = (await invoke<Array<{modelName: string; fields: Record<string, {value: string}>}>>("notesInfo", {notes: [id]}))[0];
+    expect(note.modelName).toBe(basicModelName);
+    expect(note.fields.Back.value).toContain("<code>printf</code>");
+  }, 90000);
+  test("syncs Persian lists and a source link with code highlighting enabled", async () => {
+    const path = "notes/persian-recipe.md";
+    const content = `# مراحل درست کردن شیر برنج ${runId}\n\n## مواد لازم #card\n- برنج: ۱ پیمانه\n- شیر: ۱ لیتر\n\n## #card مراحل تهیه\n1. برنج را خیس کنید.\n\n2. شیر را اضافه کنید.\n\n### نکته\nحرارت را ملایم نگه دارید.\n`;
+    const app = App.createConfigured__({files: {[path]: content}});
+    const service = new CardsService(app as unknown as ObsidianApp, createSettings({deck, contextAwareMode: true, includeFilePath: true, sourceSupport: true, codeHighlightSupport: true}));
+    const file = app.vault.getAbstractFileByPath(path) as TFile;
+    const result = await service.execute(file as unknown as ObsidianTFile);
+    console.log("LIVE PERSIAN", result);
+    expect(result).toContain("Inserted successfully 2/2 cards.");
+    const ids = [...(await app.vault.read(file)).matchAll(/\^(\d{13})/g)].map((match) => Number(match[1]));
+    const notes = await anki.getCards(ids);
+    expect(notes).toHaveLength(2);
+    expect(notes[0].fields.Front.value).toContain("مواد لازم");
+    expect(notes[0].fields.Back.value).toContain("شیر: ۱ لیتر");
+    expect(notes[1].fields.Back.value).toContain("حرارت را ملایم نگه دارید.");
+    expect(notes[1].fields.Source.value).toContain("obsidian://open?");
+    expect(notes[1].fields.Source.value).toContain("notes%2Fpersian-recipe.md");
+  }, 90000);
+
+});

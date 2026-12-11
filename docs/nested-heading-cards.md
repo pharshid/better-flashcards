@@ -100,3 +100,22 @@ Open Anki with AnkiConnect, then run **Better Flashcards: Generate for the curre
 The plugin writes an Anki ID below each generated answer. Keep these IDs and any legacy `^q-...` labels in place so later generation updates the same Anki note. Editing an answer or changing its context updates its content while retaining the existing note ID and review history. Moving a note to another folder updates the displayed path on the next generation; your existing folder-based deck setting still controls the deck.
 
 If an older version placed a heading card's ID after only the first paragraph or numbered step, leave it there. Generation now includes the rest of that heading section and updates the existing card. IDs belonging to inline or cloze cards inside the answer remain separate. ID markers are omitted from the rendered answer, while examples inside code fences stay literal.
+
+## Troubleshooting rejected cards
+
+If generation reports that Anki rejected a card, version 1.2.1 includes the actual AnkiConnect error, target deck, and note type in the notice and developer console.
+
+- **Cannot create note because it is a duplicate:** Search Anki's Browse window for the existing question. Keep the existing Anki note and its review history; check whether its original Obsidian ID marker is still present. The plugin does not automatically adopt or create duplicates.
+- **Model was not found:** Check the reported note type in Anki's Manage Note Types dialog. Version 1.2.1 fixes selecting a code-highlight note type when code highlighting is disabled.
+
+For other errors, copy the exact notice or the developer-console message. When all inserts fail, the plugin does not write new IDs or add deck frontmatter.
+
+## Live Anki integration tests
+
+In addition to the normal mock-based unit tests, `tests/integration/real-anki.test.ts` exercises the parser and card service against real Anki Desktop and AnkiConnect over HTTP. Use a disposable Anki profile named `Flashcards QA`, with AnkiConnect listening on localhost port 8765. The test refuses to run against any other active profile. It creates test notes in uniquely named QA decks. Do not use a normal study collection.
+
+```sh
+BETTER_FLASHCARDS_LIVE_ANKI=1 npm test -- --runInBand --coverage=false tests/integration/real-anki.test.ts
+```
+
+Verified on Anki Desktop 26.11 with AnkiConnect upstream commit `97979f0`. The tests cover heading and Persian recipe cards, list preservation, repeat generation, note/card ID stability during updates, duplicate rejection, partial success, missing models, and code highlighting disabled. Obsidian vault and DOM access are simulated; the Anki HTTP service and collection are real.

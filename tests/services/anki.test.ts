@@ -330,46 +330,57 @@ describe("Anki - addCards", () => {
     expect(notes).toHaveLength(createdNoteIds.length);
   });
 
-  test("partial per-note errors still resolve the result array", async () => {
-    const partialResponse: Record<string, unknown> = {
-      result: [null, 102],
-      error: ["duplicate", null],
-    };
-    AnkiConnectMock.setResponder(() => partialResponse);
-    const ids = await new Anki().addCards([createCard(), createCard()]);
+  test("partial per-note errors retain successful IDs and report errors", async () => {
+    AnkiConnectMock.respondWith([null, 102], ["duplicate", null]);
+    const onError = jest.fn();
+    const ids = await new Anki().addCards([createCard(), createCard()], onError);
     expect(ids).toEqual([null, 102]);
+    expect(onError).toHaveBeenCalledWith(0, "duplicate");
     expect(AnkiConnectMock.requests).toHaveLength(1);
   });
 
-  test("failed batch falls back to one note at a time", async () => {
-    const batchError = "batch failed";
-    const singleNoteId = 777;
-    AnkiConnectMock.setResponder((request) => {
-      const notes = request.params["notes"] as unknown[];
-      if (notes.length > 1) {
-        return { result: null, error: batchError };
-      }
-      return { result: [singleNoteId], error: null };
-    });
-
-    const ids = await new Anki().addCards([createCard(), createCard()]);
-
-    expect(ids).toEqual([singleNoteId, singleNoteId]);
-    expect(AnkiConnectMock.requests).toHaveLength(3);
-    for (const single of AnkiConnectMock.requests.slice(1)) {
-      expect((single.params["notes"] as unknown[]).length).toBe(1);
-    }
+  test("only retries null batch IDs individually to get the real error", async () => {
+    AnkiConnectMock.setResponder((request) => request.action === "addNotes"
+      ? { result: [null, 102], error: null }
+      : { result: null, error: "cannot create note because it is a duplicate" });
+    const onError = jest.fn();
+    const ids = await new Anki().addCards([createCard(), createCard()], onError);
+    expect(ids).toEqual([null, 102]);
+    expect(onError).toHaveBeenCalledWith(0, "cannot create note because it is a duplicate");
+    expect(AnkiConnectMock.requests.map((r) => r.action)).toEqual(["addNotes", "addNote"]);
   });
 
-  test("failed single notes resolve to null", async () => {
-    const alwaysFailingResponse: Record<string, unknown> = {
-      result: null,
-      error: "boom",
-    };
-    AnkiConnectMock.setResponder(() => alwaysFailingResponse);
-    const ids = await new Anki().addCards([createCard(), createCard()]);
-    expect(ids).toEqual([null, null]);
+  test("failed batch falls back to actual addNote actions", async () => {
+    AnkiConnectMock.setResponder((request) => request.action === "addNotes"
+      ? { result: null, error: "batch failed" }
+      : { result: 777, error: null });
+    expect(await new Anki().addCards([createCard(), createCard()])).toEqual([777, 777]);
+    expect(AnkiConnectMock.requests.map((r) => r.action)).toEqual(["addNotes", "addNote", "addNote"]);
   });
+
+  test("failed single notes report their error and resolve to null", async () => {
+    AnkiConnectMock.respondWith(null, "boom");
+    const onError = jest.fn();
+    expect(await new Anki().addCards([createCard(), createCard()], onError)).toEqual([null, null]);
+    expect(onError.mock.calls).toEqual([[0, "boom"], [1, "boom"]]);
+  });
+
+  test("does not retry after an ambiguous connection failure", async () => {
+    AnkiConnectMock.setConnectionDown(true);
+    const onError = jest.fn();
+    expect(await new Anki().addCards([createCard()], onError)).toEqual([null]);
+    expect(onError).toHaveBeenCalledWith(0, expect.stringContaining("failed to issue request"));
+    expect(AnkiConnectMock.requests.map((r) => r.action)).toEqual(["addNotes"]);
+  });
+
+  test("rejects malformed or incomplete batch responses without replaying writes", async () => {
+    AnkiConnectMock.respondWith([101]);
+    const onError = jest.fn();
+    expect(await new Anki().addCards([createCard(), createCard()], onError)).toEqual([null, null]);
+    expect(onError).toHaveBeenCalledTimes(2);
+    expect(AnkiConnectMock.requests).toHaveLength(1);
+  });
+
 });
 
 describe("Anki - updateCards", () => {

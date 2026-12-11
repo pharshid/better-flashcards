@@ -3,7 +3,6 @@ import {
   App,
   FileSystemAdapter,
   FrontMatterCache,
-  Notice,
   parseFrontMatterEntry,
   TFile,
 } from "obsidian";
@@ -12,7 +11,6 @@ import { ISettings } from "src/conf/settings";
 import { Card, AnkiNoteInfo } from "src/entities/card";
 import { arrayBufferToBase64 } from "src/utils";
 import { Regex } from "src/conf/regex";
-import { noticeTimeout } from "src/conf/constants";
 import { Inlinecard } from "src/entities/inlinecard";
 
 export class CardsService {
@@ -231,27 +229,31 @@ export class CardsService {
     if (cardsToCreate.length) {
       let insertedCards = 0;
       try {
-        const ids = await this.anki.addCards(cardsToCreate);
+        const failures = new Map<number, string>();
+        const ids = await this.anki.addCards(cardsToCreate, (index, message) => {
+          failures.set(index, message);
+        });
 
         ids.map((id: number, index: number) => {
           cardsToCreate[index].id = id;
         });
 
         let total = 0;
-        cardsToCreate.forEach((card) => {
+        cardsToCreate.forEach((card, index) => {
           if (card.id === null) {
-            new Notice(
-              `Error, could not add: '${card.initialContent}'`,
-              noticeTimeout
-            );
+            const message = `Error: could not add '${card.initialContent}': ${failures.get(index) ?? "Anki returned no note ID."} (deck: ${card.deckName}; note type: ${card.modelName})`;
+            this.notifications.push(message);
+            console.warn(`Flashcards: ${message}`);
           } else {
             if (card.reversed) { insertedCards += 2; } else { insertedCards++; }
           }
           if (card.reversed) { total += 2; } else { total++; }
         });
 
-        this.updateFrontmatter(frontmatter, deckName);
-        this.writeAnkiBlocks(cardsToCreate);
+        if (insertedCards > 0) {
+          this.updateFrontmatter(frontmatter, deckName);
+          this.writeAnkiBlocks(cardsToCreate);
+        }
 
         this.notifications.push(
           `Inserted successfully ${insertedCards}/${total} cards.`

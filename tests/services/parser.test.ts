@@ -438,3 +438,13 @@ describe("Parser - public helper methods", () => {
     expect(blocks.map((b) => b[1])).toEqual([firstId, secondId]);
   });
 });
+
+
+test("uses a non-code note type when code highlighting is disabled", () => {
+  const settings = createSettings({codeHighlightSupport: false});
+  const parser = new Parser(new Regex(settings), settings);
+  const cards = parser.generateFlashcards("# Topic #card\nUse `code` here\n", "Default", "Vault", "Topic");
+  expect(cards).toHaveLength(1);
+  expect(cards[0].modelName).toBe("Obsidian-basic");
+  expect(cards[0].fields.Back).toContain("<code>code</code>");
+});

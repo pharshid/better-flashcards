@@ -5,7 +5,7 @@
  * so this suite runs in jsdom while the rest stays in node.
  */
 import "obsidian-test-mocks/jest-setup";
-import { App, Notice, TFile } from "obsidian-test-mocks/obsidian";
+import { App, TFile } from "obsidian-test-mocks/obsidian";
 import type { App as ObsidianApp, TFile as ObsidianTFile } from "obsidian";
 import { CardsService } from "src/services/cards";
 import { Parser } from "src/services/parser";
@@ -481,17 +481,19 @@ describe("CardsService - execute", () => {
     expect(written).not.toContain(`^${orphanId}`);
   });
 
-  test("shows a notice when a card cannot be added", async () => {
+  test("reports Anki's exact error and leaves a rejected note unchanged", async () => {
     const { cardsService, app } = setupService({ [notePath]: cardContent });
-    mockAnkiFlowResponses({ addNotes: [null] });
-    const noticeSpy = jest.spyOn(Notice.prototype, "constructor__");
-
+    AnkiConnectMock.setResponder((request) => {
+      if (request.action === "addNotes") return { result: [null], error: null };
+      if (request.action === "addNote") return { result: null, error: "model was not found" };
+      if (request.action === "cardsInfo") return { result: [], error: null };
+      return { result: null, error: null };
+    });
     const result = await cardsService.execute(noteFileForService(app), true);
-
-    expect(noticeSpy).toHaveBeenCalledWith(
-      expect.stringContaining("could not add"),
-      expect.anything()
-    );
+    expect(result).toContainEqual(expect.stringContaining("could not add"));
+    expect(result).toContainEqual(expect.stringContaining("model was not found"));
     expect(result).toContain("Inserted successfully 0/1 cards.");
+    expect(await app.vault.read(noteFile(app))).toBe(cardContent);
   });
+
 });

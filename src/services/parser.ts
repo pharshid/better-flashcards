@@ -181,7 +181,7 @@ export class Parser {
       if (this.settings.sourceSupport) {
         fields["Source"] = note;
       }
-      const containsCode = this.containsCode([prompt]);
+      const containsCode = this.settings.codeHighlightSupport && this.containsCode([prompt]);
 
       const card = new Spacedcard(
         id,
@@ -283,7 +283,7 @@ export class Parser {
       if (this.settings.sourceSupport) {
         fields["Source"] = note;
       }
-      const containsCode = this.containsCode([clozeText]);
+      const containsCode = this.settings.codeHighlightSupport && this.containsCode([clozeText]);
 
       const card = new Clozecard(
         id,
@@ -363,7 +363,7 @@ export class Parser {
       if (this.settings.sourceSupport) {
         fields["Source"] = note;
       }
-      const containsCode = this.containsCode([question, answer]);
+      const containsCode = this.settings.codeHighlightSupport && this.containsCode([question, answer]);
 
       const card = new Inlinecard(
         id,
@@ -441,7 +441,7 @@ export class Parser {
         this.parseTags(block.tags, globalTags),
         block.id !== -1,
         medias,
-        this.containsCode([question, answer])
+        this.settings.codeHighlightSupport && this.containsCode([question, answer])
       );
       card.legacyBlockId = block.legacyBlockId;
       cards.push(card);
