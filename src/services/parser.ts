@@ -738,50 +738,44 @@ export class Parser {
   }
 
   /**
-   * Builds a map of embedded notes currently rendered in the Obsidian DOM:
-   * key is the embed source ("note name"), value is its content converted
-   * back to markdown. Requires the Obsidian global activeDocument,
-   * so it only works inside the app and not in tests without a mock.
+   * Use the same recognition rules as media extraction and rendering so
+   * supported files (including aliases, dimensions and uppercase extensions)
+   * cannot also be expanded as rendered note transclusions.
    */
-  private getEmbedMap() {
+  private isWikiMediaEmbed(embed: string): boolean {
+    return [this.regex.wikiImageLinks, this.regex.wikiAudioLinks].some((regex) =>
+      [...embed.matchAll(regex)].some((match) => match[0] === embed)
+    );
+  }
 
-    // key：link url 
-    // value： embed content parse from html document
-    const embedMap = new Map<string, string>()
+  /**
+   * Builds a map of rendered note transclusions, not rendered attachments.
+   */
+  private getEmbedMap(): Map<string, string> {
+    const embedMap = new Map<string, string>();
+    const embedList = Array.from(activeDocument.documentElement.getElementsByClassName("internal-embed"));
 
-    const embedList = Array.from(activeDocument.documentElement.getElementsByClassName('internal-embed'));
-
-
-    Array.from(embedList).forEach((el) => {
-      // markdown-embed-content markdown-embed-page
-      const embedValue = this.htmlConverter.makeMarkdown(this.htmlConverter.makeHtml(el.outerHTML).toString());
-
-      const embedKey = el.getAttribute("src");
-      if (embedKey) {
-        embedMap.set(embedKey, embedValue);
-      }
-
-      // console.log("embedKey: \n" + embedKey);
-      // console.log("embedValue: \n" + embedValue);
-    });
-
+    for (const element of embedList) {
+      const source = element.getAttribute("src");
+      if (!source || this.isWikiMediaEmbed(`![[${source}]]`)) continue;
+      const value = this.htmlConverter.makeMarkdown(this.htmlConverter.makeHtml(element.outerHTML));
+      embedMap.set(source, value);
+    }
     return embedMap;
   }
 
   /**
-   * Appends the content of every embedded note (![[note]]) found in the
-   * given text using the provided embed map (transclusion).
-   * @param embedMap Map of embed sources to their markdown content.
-   * @param embedContent The raw answer text possibly containing embeds.
+   * Appends rendered note content once per original transclusion. Images
+   * and audio are already handled by the media pipeline and must never be
+   * copied again from the Obsidian DOM (which contains local app URLs).
    */
   private getEmbedWrapContent(embedMap: Map<string, string>, embedContent: string): string {
-    let result: RegExpExecArray | null;
-    while ((result = this.regex.embedBlock.exec(embedContent)) !== null) {
-      // console.log("result[0]: " + result[0]);
-      // console.log("embedMap.get(result[1]): " + embedMap.get(result[1]));
-      embedContent = embedContent.concat(embedMap.get(result[1]) ?? "");
+    let result = embedContent;
+    for (const match of embedContent.matchAll(this.regex.embedBlock)) {
+      if (this.isWikiMediaEmbed(match[0])) continue;
+      result += embedMap.get(match[1]) ?? "";
     }
-    return embedContent;
+    return result;
   }
 
 }

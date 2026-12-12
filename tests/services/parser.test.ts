@@ -299,6 +299,44 @@ describe("Parser - multiline cards with tag", () => {
     expect(cards[0].modelName).toBe(basicReversedModelName);
   });
 
+  test.each([
+    "AI Systems-1797066856394.webp",
+    "Assets/Chart.WEBP",
+    "Assets/Chart.png|500",
+    "Assets/Chart.avif",
+    "Assets/Chart.tif",
+    "Assets/Chart.webp#fragment|300x200",
+    "Assets/Recording.MP3|recording",
+  ])("does not append the rendered media embed %s to a tagged answer", (embed) => {
+    const file = embed.split(/[|#]/, 1)[0];
+    const isAudio = file.toLowerCase().endsWith(".mp3");
+    const filename = file.split("/").pop();
+    setActiveDocument([
+      {
+        src: embed,
+        outerHTML: `<span class="internal-embed image-embed is-loaded" src="${embed}"><img src="app://local/${filename}" alt="${filename}"></span>`,
+      },
+      {
+        src: "embedded-note",
+        outerHTML: '<div class="internal-embed">NOTE_TRANSCLUSION_CONTENT</div>',
+      },
+    ]);
+    const cards = generate(
+      "# Context\n## Question #card\nBefore\n![[" + embed + "]]\nAfter\n![[embedded-note]]\n"
+    );
+
+    expect(cards).toHaveLength(1);
+    expect(cards[0].mediaNames).toEqual([file]);
+    const back = cards[0].fields.Back;
+    expect(back).toContain("Before");
+    expect(back).toContain("After");
+    expect(back).toContain("NOTE_TRANSCLUSION_CONTENT");
+    expect(back.match(/<img\b/g) ?? []).toHaveLength(isAudio ? 0 : 1);
+    expect(back.match(/\[sound:/g) ?? []).toHaveLength(isAudio ? 1 : 0);
+    expect(back).not.toContain('alt="' + filename + '"');
+    expect(back).not.toContain("app://local/");
+  });
+
   test("inlines embedded note content into the answer", () => {
     const embedMarker = "EMBEDCONTENTMARKER";
     const embedSrc = "embedded-note";

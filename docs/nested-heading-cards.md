@@ -105,6 +105,8 @@ If an older version placed a heading card's ID after only the first paragraph or
 
 Local Obsidian image embeds such as `![[Assets/Chart.PNG|500]]` and Markdown images such as `![Chart](<Assets/Chart.PNG>)` are copied into Anki's media folder when cards are generated. Image paths are resolved relative to the source note, while the Anki media filename is flattened and made unique so two files with the same basename do not overwrite each other. Original path capitalization is preserved during lookup; the generated Anki filename uses lowercase to match Anki's media normalization. PNG, JPG/JPEG, GIF, BMP, SVG, TIFF, WebP and AVIF are recognized.
 
+Media embeds are rendered only at their original positions in the answer, not appended again as rendered note transclusions. If a card synced with 1.2.5 has duplicate or broken image references at the end, generate it again with 1.2.6 or later. The existing note is updated in place.
+
 If a local image cannot be found or read, generation stops with the source path and image name instead of creating a card with a broken image. Check the spelling and capitalization of the embedded file path and make sure the image exists in the vault. Audio wiki embeds use the same unique media naming rule.
 
 ## Troubleshooting rejected cards

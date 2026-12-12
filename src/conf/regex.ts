@@ -95,7 +95,8 @@ export class Regex {
     this.singleClozeCurly = /((?:{)(?:(\d):?)?(.+?)(?:}))/g;
     this.singleClozeHighlight = /((?:==)(.+?)(?:==))/g;
 
-    // Matches any embedded block but the one with an used extension from the wikilinks
-    this.embedBlock = /!\[\[(.*?)(?<!\.(?:png|jpg|jpeg|gif|bmp|svg|tiff|mp3|webm|wav|m4a|ogg|3gp|flac))\]\]/g;
+    // Find wiki embeds; the parser excludes media using the same regexes
+    // that recognize and render image/audio links.
+    this.embedBlock = /!\[\[([^\]\r\n]+)\]\]/g;
   }
 }

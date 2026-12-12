@@ -246,6 +246,82 @@ live("Real AnkiConnect integration (disposable Flashcards QA profile only)", () 
     console.log("LIVE MEDIA VERIFIED", { noteId: id, filenames });
   }, 90000);
 
+  test("renders two WebP embeds once and repairs duplicate image markup in existing cards", async () => {
+    const path = "notes/Media transclusion QA.md";
+    const first = "Assets/AI Systems-1797066856394.webp";
+    const second = "Assets/AI Systems-1797066946726.WEBP";
+    const question = "Which diagrams illustrate calibration " + runId + "?";
+    const content = "# Context\n## " + question + " #card\nBefore\n![[" + first + "]]\nBetween\n![[" + second + "|500]]\nAfter\n";
+    const files = [
+      { path: first, data: "UklGRh4AAABXRUJQVlA4TBEAAAAvF8ADAAdQvFLUt/+BiOh/AAA=" },
+      { path: second, data: "UklGRh4AAABXRUJQVlA4TBEAAAAvF8ADAAdQreZ2pP+BiOh/AAA=" },
+    ];
+    const app = App.createConfigured__({ files: { [path]: content } });
+    for (const media of files) {
+      await app.vault.createBinary(media.path, Uint8Array.from(Buffer.from(media.data, "base64")).buffer);
+    }
+    const renderedEmbeds = files.map((media, index) => {
+      const filename = media.path.split("/").pop();
+      return {
+        src: media.path + (index === 1 ? "|500" : ""),
+        outerHTML: `<span class="internal-embed image-embed is-loaded"><img src="app://local/${filename}" alt="${filename}"></span>`,
+      };
+    });
+    const settings = createSettings({ deck, codeHighlightSupport: false, contextAwareMode: true, sourceSupport: true });
+    const service = new CardsService(app as unknown as ObsidianApp, settings);
+    const file = app.vault.getAbstractFileByPath(path) as TFile;
+    const run = () => service.execute(file as unknown as ObsidianTFile);
+    const imageSources = (back: string) => {
+      const container = document.createElement("div");
+      container.innerHTML = back;
+      return Array.from(container.querySelectorAll("img")).map((image) => image.getAttribute("src"));
+    };
+    setActiveDocument(renderedEmbeds);
+    try {
+      expect(await run()).toContain("Inserted successfully 1/1 cards.");
+      const written = await app.vault.read(file);
+      const noteId = Number(written.match(/\^(\d{13})/)?.[1]);
+      expect(noteId).toBeGreaterThan(0);
+      const before = (await anki.getCards([noteId]))[0];
+      const clean = before.fields.Back.value;
+      const expected = files.map((media) => getAnkiMediaFilename(media.path, path));
+      expect(imageSources(clean)).toEqual(expected);
+      expect(clean.indexOf("Before")).toBeLessThan(clean.indexOf(expected[0]));
+      expect(clean.indexOf(expected[0])).toBeLessThan(clean.indexOf("Between"));
+      expect(clean.indexOf("Between")).toBeLessThan(clean.indexOf(expected[1]));
+      expect(clean.indexOf(expected[1])).toBeLessThan(clean.indexOf("After"));
+      expect(clean).not.toContain("app://local/");
+      for (let index = 0; index < files.length; index++) {
+        expect(await invoke<string>("retrieveMediaFile", { filename: expected[index] })).toBe(files[index].data);
+      }
+
+      // Reproduce a previously synced 1.2.5 card with the DOM-derived extra
+      // image references at the end, then repair it by running normal Generate.
+      const legacyBack = clean + files.map((media) => {
+        const name = media.path.split("/").pop();
+        return `<p><img src="app://local/${name}" alt="${name}"></p>`;
+      }).join("");
+      await invoke("updateNoteFields", { note: { id: noteId, fields: { Back: legacyBack } } });
+      expect(imageSources((await anki.getCards([noteId]))[0].fields.Back.value)).toHaveLength(4);
+      const cardState = async () => (await invoke<Array<Record<string, unknown>>>("cardsInfo", { cards: before.cards }))
+        .map(({ cardId, note, deckName, due, interval, factor, reps, lapses, type, queue }) =>
+          ({ cardId, note, deckName, due, interval, factor, reps, lapses, type, queue }));
+      const previousState = await cardState();
+      expect(await run()).toContain("Updated successfully 1/1 cards.");
+      const after = (await anki.getCards([noteId]))[0];
+      expect(after.fields.Back.value).toBe(clean);
+      expect(imageSources(after.fields.Back.value)).toEqual(expected);
+      expect(after.noteId).toBe(noteId);
+      expect(after.cards).toEqual(before.cards);
+      expect(await cardState()).toEqual(previousState);
+      expect(await app.vault.read(file)).toBe(written);
+      expect(await run()).toEqual(["Nothing to do. Everything is up to date"]);
+      console.log("LIVE EMBED REPAIR", { noteId, images: imageSources(after.fields.Back.value), cardIds: after.cards, scheduleUnchanged: true });
+    } finally {
+      setActiveDocument();
+    }
+  }, 90000);
+
   test("refuses to create a note when an embedded image cannot be resolved", async () => {
     const path = "notes/Missing Media QA.md";
     const content = "What is missing? :: ![[Assets/Does Not Exist.PNG]]\n";
