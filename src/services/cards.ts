@@ -1,7 +1,6 @@
 import { Anki } from "src/services/anki";
 import {
   App,
-  FileSystemAdapter,
   FrontMatterCache,
   parseFrontMatterEntry,
   TFile,
@@ -10,7 +9,7 @@ import { Parser } from "src/services/parser";
 import { ISettings } from "src/conf/settings";
 import { getThemeCss } from "src/conf/themes";
 import { Card, AnkiNoteInfo } from "src/entities/card";
-import { arrayBufferToBase64 } from "src/utils";
+import { arrayBufferToBase64, decodeMediaPath, getAnkiMediaFilename } from "src/utils";
 import { Regex } from "src/conf/regex";
 import { Inlinecard } from "src/entities/inlinecard";
 
@@ -197,29 +196,40 @@ export class CardsService {
   }
 
   private async insertMedias(cards: Card[], sourcePath: string) {
-    try {
-      await this.generateMediaLinks(cards, sourcePath);
-      await this.anki.storeMediaFiles(cards);
-    } catch (err) {
-      console.error(err);
-    }
+    await this.generateMediaLinks(cards, sourcePath);
+    await this.anki.storeMediaFiles(cards);
   }
 
   private async generateMediaLinks(cards: Card[], sourcePath: string) {
-    if (this.app.vault.adapter instanceof FileSystemAdapter) {
-      for (const card of cards) {
-        for (const media of card.mediaNames) {
-          const image = this.app.metadataCache.getFirstLinkpathDest(
-            decodeURIComponent(media),
-            sourcePath
+    for (const card of cards) {
+      const uploaded = new Set<string>();
+      for (const media of card.mediaNames) {
+        const decodedPath = decodeMediaPath(media);
+        const filename = getAnkiMediaFilename(decodedPath, sourcePath);
+        if (uploaded.has(filename)) continue;
+
+        const image = this.app.metadataCache.getFirstLinkpathDest(
+          decodedPath,
+          sourcePath
+        );
+        if (!image) {
+          throw new Error(
+            `Could not find media file "${media}" linked from "${sourcePath}". Check the file path and capitalization.`
           );
-          try {
-            const binaryMedia = await this.app.vault.readBinary(image);
-            card.mediaBase64Encoded.push(arrayBufferToBase64(binaryMedia));
-          } catch (err) {
-            console.error(err);
-          }
         }
+
+        let binaryMedia: ArrayBuffer;
+        try {
+          binaryMedia = await this.app.vault.readBinary(image);
+        } catch (error) {
+          throw new Error(
+            `Could not read media file "${image.path}" for "${sourcePath}": ${error instanceof Error ? error.message : String(error)}`,
+            { cause: error }
+          );
+        }
+        card.mediaFilenames.push(filename);
+        card.mediaBase64Encoded.push(arrayBufferToBase64(binaryMedia));
+        uploaded.add(filename);
       }
     }
   }

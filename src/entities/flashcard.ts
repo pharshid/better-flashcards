@@ -63,7 +63,7 @@ export class Flashcard extends Card {
     const medias: object[] = [];
     this.mediaBase64Encoded.forEach((data, index) => {
       medias.push({
-        filename: this.mediaNames[index],
+        filename: this.mediaFilenames[index] ?? this.mediaNames[index],
         data: data,
       });
     });

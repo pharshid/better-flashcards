@@ -6,6 +6,7 @@ import { CardsService } from "src/services/cards";
 import { Anki } from "src/services/anki";
 import { Flashcard } from "src/entities/flashcard";
 import { basicModelName, basicReversedModelName, clozeModelName, spacedModelName, sourceDeckExtension, codeDeckExtension } from "src/conf/constants";
+import { getAnkiMediaFilename } from "src/utils";
 import { minimalCss, modernCss, obsidianCss } from "src/conf/themes";
 import { createSettings } from "../helpers/settings";
 import { setActiveDocument } from "../mocks/obsidian";
@@ -212,6 +213,52 @@ live("Real AnkiConnect integration (disposable Flashcards QA profile only)", () 
     expect(note.modelName).toBe(basicModelName);
     expect(note.fields.Back.value).toContain("<code>printf</code>");
   }, 90000);
+  test("uploads local Obsidian images to Anki using unique basename-only media names", async () => {
+    const path = "notes/Media QA.md";
+    const content = "What does this diagram show " + runId + "? :: ![[Assets/Chart.PNG|500]] and ![Second chart](<Other/Chart.PNG>)\n";
+    const firstBytes = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4]).buffer;
+    const secondBytes = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 5, 6, 7, 8]).buffer;
+    const app = App.createConfigured__({ files: { [path]: content } });
+    await app.vault.createBinary("Assets/Chart.PNG", firstBytes);
+    await app.vault.createBinary("Other/Chart.PNG", secondBytes);
+    const service = new CardsService(
+      app as unknown as ObsidianApp,
+      createSettings({ deck, codeHighlightSupport: false })
+    );
+    const file = app.vault.getAbstractFileByPath(path) as TFile;
+    const result = await service.execute(file as unknown as ObsidianTFile);
+    console.log("LIVE MEDIA CREATE", result);
+    expect(result).toContain("Inserted successfully 1/1 cards.");
+    const written = await app.vault.read(file);
+    const id = Number(written.match(/\^(\d{13})/)?.[1]);
+    expect(id).toBeGreaterThan(0);
+    const note = (await anki.getCards([id]))[0];
+    const filenames = [...note.fields.Back.value.matchAll(/<img src="([^"]+)"/g)].map((match) => match[1]);
+    expect(filenames).toHaveLength(2);
+    expect(filenames[0]).toBe(getAnkiMediaFilename("Assets/Chart.PNG", path));
+    expect(filenames[1]).toBe(getAnkiMediaFilename("Other/Chart.PNG", path));
+    expect(filenames[0]).not.toBe(filenames[1]);
+    expect(filenames.every((name) => !name.includes("/"))).toBe(true);
+    expect(await invoke<string>("retrieveMediaFile", { filename: filenames[0] })).toBe(Buffer.from(firstBytes).toString("base64"));
+    expect(await invoke<string>("retrieveMediaFile", { filename: filenames[1] })).toBe(Buffer.from(secondBytes).toString("base64"));
+    expect(await service.execute(file as unknown as ObsidianTFile)).toEqual(["Nothing to do. Everything is up to date"]);
+    expect((await anki.getCards([id]))[0].fields.Back.value).toBe(note.fields.Back.value);
+    console.log("LIVE MEDIA VERIFIED", { noteId: id, filenames });
+  }, 90000);
+
+  test("refuses to create a note when an embedded image cannot be resolved", async () => {
+    const path = "notes/Missing Media QA.md";
+    const content = "What is missing? :: ![[Assets/Does Not Exist.PNG]]\n";
+    const app = App.createConfigured__({ files: { [path]: content } });
+    const missingDeck = deck + "::missing-media";
+    const service = new CardsService(app as unknown as ObsidianApp, createSettings({ deck: missingDeck, codeHighlightSupport: false }));
+    const file = app.vault.getAbstractFileByPath(path) as TFile;
+    const result = await service.execute(file as unknown as ObsidianTFile);
+    expect(result.join(" ")).toContain('Could not find media file "Assets/Does Not Exist.PNG"');
+    expect(await app.vault.read(file)).toBe(content);
+    expect(await invoke<number[]>("findNotes", { query: "deck:" + JSON.stringify(missingDeck) })).toHaveLength(0);
+  }, 90000);
+
   test("syncs Persian lists and a source link with code highlighting enabled", async () => {
     const path = "notes/persian-recipe.md";
     const content = `# مراحل درست کردن شیر برنج ${runId}\n\n## مواد لازم #card\n- برنج: ۱ پیمانه\n- شیر: ۱ لیتر\n\n## #card مراحل تهیه\n1. برنج را خیس کنید.\n\n2. شیر را اضافه کنید.\n\n### نکته\nحرارت را ملایم نگه دارید.\n`;

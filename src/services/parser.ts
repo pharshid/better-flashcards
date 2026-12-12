@@ -6,13 +6,14 @@ import { Flashcard } from "../entities/flashcard";
 import { Inlinecard } from "src/entities/inlinecard";
 import { Spacedcard } from "src/entities/spacedcard";
 import { Clozecard } from "src/entities/clozecard";
-import { escapeMarkdown, escapeRegExp } from "src/utils";
+import { decodeMediaPath, escapeMarkdown, escapeRegExp, getAnkiMediaFilename } from "src/utils";
 import { Card } from "src/entities/card";
 import { Heading, MarkdownStructure, headingTitle, parseTaggedCards, scanMarkdown } from "./markdown";
 
 export class Parser {
   private regex: Regex;
   private settings: ISettings;
+  private sourcePath = "";
   private htmlConverter: {
     makeHtml(markdown: string): string;
     makeMarkdown(html: string): string;
@@ -60,6 +61,7 @@ export class Parser {
     note: string,
     globalTags: string[] = []
   ): Flashcard[] {
+    this.sourcePath = note;
     const mathBlocks = [...file.matchAll(this.regex.mathBlock)];
     const mathInline = [...file.matchAll(this.regex.mathInline)];
     const mathRanges = [...mathBlocks, ...mathInline].map(
@@ -497,7 +499,7 @@ export class Parser {
     return this.htmlConverter.makeHtml(
       this.mathToAnki(
         this.substituteObsidianLinks(
-          this.substituteImageLinks(this.substituteAudioLinks(str)),
+          this.substituteImageLinks(this.substituteAudioLinks(str, this.sourcePath), this.sourcePath),
           vaultName
         )
       )
@@ -510,34 +512,35 @@ export class Parser {
    * @returns The list of image file names referenced by the string.
    */
   private getImageLinks(str: string) {
-    const wikiMatches = str.matchAll(this.regex.wikiImageLinks);
-    const markdownMatches = str.matchAll(this.regex.markdownImageLinks);
     const links: string[] = [];
+    const addLocalLink = (path: string) => {
+      const decoded = decodeMediaPath(path);
+      if (!/^(?:https?:)?\/\//i.test(decoded) && !/^data:/i.test(decoded)) {
+        links.push(decoded.split(/[?#]/, 1)[0]);
+      }
+    };
 
-    for (const wikiMatch of wikiMatches) {
-      links.push(wikiMatch[1]);
+    for (const match of str.matchAll(this.regex.wikiImageLinks)) {
+      addLocalLink(match[1]);
     }
 
-    for (const markdownMatch of markdownMatches) {
-      links.push(decodeURIComponent(markdownMatch[1]));
+    for (const match of str.matchAll(this.regex.markdownImageLinks)) {
+      addLocalLink(match[2] ?? match[3]);
     }
 
-    return links;
+    return [...new Set(links)];
   }
 
   /**
-   * Extracts audio file names from wiki ![[audio.mp3]] style links.
-   * @returns The list of audio file names referenced by the string.
+   * Extracts local audio paths from wiki ![[audio.ext]] embeds.
    */
   private getAudioLinks(str: string) {
-    const wikiMatches = str.matchAll(this.regex.wikiAudioLinks);
     const links: string[] = [];
-
-    for (const wikiMatch of wikiMatches) {
-      links.push(wikiMatch[1]);
+    for (const match of str.matchAll(this.regex.wikiAudioLinks)) {
+      const decoded = decodeMediaPath(match[1]);
+      if (!/^(?:https?:)?\/\//i.test(decoded)) links.push(decoded.split(/[?#]/, 1)[0]);
     }
-
-    return links;
+    return [...new Set(links)];
   }
 
   /**
@@ -561,20 +564,35 @@ export class Parser {
   /**
    * Converts wiki ![[image]] and markdown ![](image) links into <img> tags.
    */
-  private substituteImageLinks(str: string): string {
-    str = str.replace(this.regex.wikiImageLinks, m => m.toLowerCase());
-    str = str.replace(this.regex.wikiImageLinks, "<img src='$1'>");
-    str = str.replace(this.regex.markdownImageLinks, m => m.toLowerCase());
-    str = str.replace(this.regex.markdownImageLinks, "<img src='$1'>");
+  private substituteImageLinks(str: string, sourcePath: string): string {
+    const escapeAttribute = (value: string) =>
+      value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const getSource = (path: string) =>
+      /^(?:https?:)?\/\//i.test(path) || /^data:/i.test(path)
+        ? path
+        : getAnkiMediaFilename(path, sourcePath);
 
+    str = str.replace(
+      this.regex.wikiImageLinks,
+      (_match, path: string) => `<img src="${escapeAttribute(getSource(path))}">`
+    );
+    str = str.replace(
+      this.regex.markdownImageLinks,
+      (_match, alt: string, anglePath: string, plainPath: string) => {
+        const path = anglePath ?? plainPath;
+        return `<img src="${escapeAttribute(getSource(path))}" alt="${escapeAttribute(alt)}">`;
+      }
+    );
     return str;
   }
 
   /**
-   * Converts wiki ![[audio]] links into Anki [sound:...] references.
+   * Converts local wiki audio embeds to Anki sound references.
    */
-  private substituteAudioLinks(str: string): string {
-    return str.replace(this.regex.wikiAudioLinks, "[sound:$1]");
+  private substituteAudioLinks(str: string, sourcePath: string): string {
+    return str.replace(this.regex.wikiAudioLinks, (_match, path: string) =>
+      `[sound:${getAnkiMediaFilename(path, sourcePath)}]`
+    );
   }
 
   /**

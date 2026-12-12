@@ -157,6 +157,44 @@ describe("Parser - inline cards (Q :: A)", () => {
     expect(cards[0].containsCode).toBe(true);
   });
 
+  test("preserves image filename case and converts wiki embeds to stable Anki media names", () => {
+    const sourcePath = "notes/AI Systems.md";
+    const cards = createParser().generateFlashcards(
+      "What is shown? :: ![[Assets/Chart.PNG|500]]\n",
+      "Test deck",
+      "Vault",
+      sourcePath
+    );
+    expect(cards).toHaveLength(1);
+    expect(cards[0].mediaNames).toEqual(["Assets/Chart.PNG"]);
+    const src = cards[0].fields.Back.match(/<img src="([^"]+)"/)?.[1];
+    expect(src).toMatch(/^bf-[0-9a-f]{16}-chart\.png$/);
+    expect(cards[0].fields.Back).toContain(`<img src="${src}">`);
+    expect(cards[0].fields.Back).not.toContain("Assets/Chart.PNG");
+  });
+
+  test("supports markdown images with alt text, angle-bracket paths and webp", () => {
+    const cards = createParser().generateFlashcards(
+      'Question :: ![Chart](<Assets/AI Chart.WEBP?raw=1> "A chart")\n',
+      "Test deck",
+      "Vault",
+      "notes/AI Systems.md"
+    );
+    expect(cards).toHaveLength(1);
+    expect(cards[0].mediaNames).toEqual(["Assets/AI Chart.WEBP"]);
+    expect(cards[0].fields.Back).toContain('alt="Chart"');
+    expect(cards[0].fields.Back).toMatch(/src="bf-[0-9a-f]{16}-ai chart\.webp"/);
+  });
+
+  test("keeps remote markdown image URLs and does not upload them as local media", () => {
+    const cards = generate(
+      'Question :: ![remote](https://example.com/Chart.PNG)\n'
+    );
+    expect(cards).toHaveLength(1);
+    expect(cards[0].mediaNames).toEqual([]);
+    expect(cards[0].fields.Back).toContain('src="https://example.com/Chart.PNG"');
+  });
+
   test("collects wiki image and audio links as medias", () => {
     const image = "photo.png";
     const audio = "voice.mp3";

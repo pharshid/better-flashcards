@@ -61,7 +61,7 @@ Add `#card` before or after a heading's question. Its section becomes the answer
 
 In `notes/recipe.md`, the first card shows `notes / recipe` above `Rice pudding > Ingredients`. Its answer contains the ingredients list. The second card contains both preparation steps. The next heading at the same or a higher level, or the next card marker, ends the answer.
 
-**Context-aware mode** and **File path in context** are enabled by default. Use **Context separator** in the plugin settings to customize the separator between headings and the question without editing the source. Turn off **File path in context** to show only heading context, or turn off **Context-aware mode** to show only the question. See [Cards from nested headings](docs/nested-heading-cards.md) for boundaries, existing-card updates, and a Persian example.
+**Context-aware mode** and **File path in context** are enabled by default. Use **Context separator** in the plugin settings to customize the separator between headings and the question without editing the source. Turn off **File path in context** to show only heading context, or turn off **Context-aware mode** to show only the question. See [Cards from nested headings](docs/nested-heading-cards.md) for boundaries, existing-card updates, and a Persian example. Local Obsidian and Markdown image embeds are copied to Anki with unique media names; missing files stop generation with an explicit error.
 
 ## Card appearance
 

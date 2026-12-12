@@ -434,31 +434,40 @@ describe("Anki - card appearance", () => {
 describe("Anki - media", () => {
   test("storeMediaFiles skips the request when there is no media", async () => {
     await expect(new Anki().storeMediaFiles([createCard()])).resolves.toEqual(
-      {},
+      [],
     );
     expect(AnkiConnectMock.requests).toHaveLength(0);
   });
 
   test("storeMediaFiles stores each media file", async () => {
-    const mediaFilename = "image.png";
+    const mediaFilename = "bf-1234567890abcdef-image.png";
     const mediaContent = "ZGF0YQ==";
-    const storeResults: unknown[] = [null];
-    AnkiConnectMock.respondWith(storeResults);
+    AnkiConnectMock.respondWith(mediaFilename);
     const card = createCard();
-    card.mediaNames = [mediaFilename];
+    card.mediaNames = ["Images/image.png"];
+    card.mediaFilenames = [mediaFilename];
     card.mediaBase64Encoded = [mediaContent];
 
-    await expect(new Anki().storeMediaFiles([card])).resolves.toEqual(
-      storeResults,
-    );
-
-    const actions = multiSubActions();
-    expect(actions).toEqual([
-      {
-        action: "storeMediaFile",
-        params: { filename: mediaFilename, data: mediaContent },
-      },
+    await expect(new Anki().storeMediaFiles([card])).resolves.toEqual([
+      mediaFilename,
     ]);
+
+    expect(AnkiConnectMock.requests).toHaveLength(1);
+    expect(AnkiConnectMock.requests[0]).toMatchObject({
+      action: "storeMediaFile",
+      params: { filename: mediaFilename, data: mediaContent },
+    });
+  });
+
+  test("rejects an unexpected filename returned by Anki to prevent broken media links", async () => {
+    AnkiConnectMock.respondWith("renamed-by-anki.png");
+    const card = createCard();
+    card.mediaNames = ["Images/image.png"];
+    card.mediaFilenames = ["bf-1234567890abcdef-image.png"];
+    card.mediaBase64Encoded = ["ZGF0YQ=="];
+    await expect(new Anki().storeMediaFiles([card])).rejects.toThrow(
+      'Anki stored media as "renamed-by-anki.png" instead of "bf-1234567890abcdef-image.png"'
+    );
   });
 
   test("storeCodeHighlightMedias does nothing when files exist", async () => {

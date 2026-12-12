@@ -202,22 +202,28 @@ export class Anki {
   }
 
   public async storeMediaFiles(cards: Card[]) {
-    const actions: AnkiActionRequest[] = [];
-
+    const mediaByFilename = new Map<string, { filename: string; data: string }>();
     for (const card of cards) {
       for (const media of card.getMedias()) {
-        actions.push({
-          action: "storeMediaFile",
-          params: media,
-        });
+        const item = media as { filename: string; data: string };
+        if (!item.filename || !item.data) {
+          throw new Error("A media attachment is missing its filename or data.");
+        }
+        mediaByFilename.set(item.filename, item);
       }
     }
 
-    if (actions.length) {
-      return this.invoke<unknown>("multi", 6, { actions: actions });
-    } else {
-      return {};
+    const stored: string[] = [];
+    for (const media of mediaByFilename.values()) {
+      const actualFilename = await this.invoke<string>("storeMediaFile", 6, media);
+      if (actualFilename !== media.filename) {
+        throw new Error(
+          `Anki stored media as "${actualFilename}" instead of "${media.filename}". The card was not created to avoid a broken image link.`
+        );
+      }
+      stored.push(actualFilename);
     }
+    return stored;
   }
 
   public async storeCodeHighlightMedias() {

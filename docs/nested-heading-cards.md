@@ -101,6 +101,12 @@ The plugin writes an Anki ID below each generated answer. Keep these IDs and any
 
 If an older version placed a heading card's ID after only the first paragraph or numbered step, leave it there. Generation now includes the rest of that heading section and updates the existing card. IDs belonging to inline or cloze cards inside the answer remain separate. ID markers are omitted from the rendered answer, while examples inside code fences stay literal.
 
+## Images and other media
+
+Local Obsidian image embeds such as `![[Assets/Chart.PNG|500]]` and Markdown images such as `![Chart](<Assets/Chart.PNG>)` are copied into Anki's media folder when cards are generated. Image paths are resolved relative to the source note, while the Anki media filename is flattened and made unique so two files with the same basename do not overwrite each other. Original path capitalization is preserved during lookup; the generated Anki filename uses lowercase to match Anki's media normalization. PNG, JPG/JPEG, GIF, BMP, SVG, TIFF, WebP and AVIF are recognized.
+
+If a local image cannot be found or read, generation stops with the source path and image name instead of creating a card with a broken image. Check the spelling and capitalization of the embedded file path and make sure the image exists in the vault. Audio wiki embeds use the same unique media naming rule.
+
 ## Troubleshooting rejected cards
 
 If generation reports that Anki rejected a card, the plugin includes the actual AnkiConnect error, target deck, and note type in the notice and developer console.

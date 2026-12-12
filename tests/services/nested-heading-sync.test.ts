@@ -78,6 +78,8 @@ function installAnkiStore(initial: Array<[number, AnkiCardPayload]> = []) {
           });
           return id;
         });
+      case "storeMediaFile":
+        return request.params.filename;
       case "notesInfo":
         return (request.params.notes as number[])
           .filter((id) => notes.has(id))
@@ -258,6 +260,52 @@ describe("CardsService - cards from existing nested notes", () => {
     expect(await execute(service, file)).toEqual(nothingToDo);
     expect(AnkiConnectMock.requests.filter((r) => r.action === "addNotes")).toHaveLength(1);
     expect(AnkiConnectMock.requests.filter((r) => r.action === "deleteNotes")).toHaveLength(0);
+  });
+
+  test("uploads embedded images with unique Anki-safe names and preserves filename case", async () => {
+    const path = "notes/AI Systems.md";
+    const content = "Which chart is correct? :: ![[Assets/Chart.PNG|500]] and ![[Other/Chart.PNG]]\n";
+    const { app, service } = setup({ [path]: content });
+    const firstBytes = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3]).buffer;
+    const secondBytes = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 4, 5, 6]).buffer;
+    await app.vault.createBinary("Assets/Chart.PNG", firstBytes);
+    await app.vault.createBinary("Other/Chart.PNG", secondBytes);
+    const notes = installAnkiStore();
+    const file = getFile(app, path);
+
+    expect(await execute(service, file)).toContain("Inserted successfully 1/1 cards.");
+    expect(notes.size).toBe(1);
+    const note = [...notes.values()][0];
+    const sources = [...note.fields.Back.matchAll(/<img src="([^"]+)"/g)].map((match) => match[1]);
+    expect(sources).toHaveLength(2);
+    expect(sources[0]).toMatch(/^bf-[0-9a-f]{16}-chart\.png$/);
+    expect(sources[1]).toMatch(/^bf-[0-9a-f]{16}-chart\.png$/);
+    expect(sources[0]).not.toBe(sources[1]);
+    const uploads = AnkiConnectMock.requests.filter((request) => request.action === "storeMediaFile");
+    expect(uploads).toHaveLength(2);
+    expect(uploads.map((request) => request.params.filename)).toEqual(sources);
+    expect(uploads.map((request) => request.params.data)).toEqual([
+      Buffer.from(firstBytes).toString("base64"),
+      Buffer.from(secondBytes).toString("base64"),
+    ]);
+    expect(await execute(service, file)).toEqual(nothingToDo);
+    expect(AnkiConnectMock.requests.filter((request) => request.action === "addNotes")).toHaveLength(1);
+  });
+
+  test("reports a missing embedded image and does not create a broken card", async () => {
+    const path = "notes/missing-image.md";
+    const content = "What is this? :: ![[Assets/Missing.PNG]]\n";
+    const { app, service } = setup({ [path]: content });
+    const file = getFile(app, path);
+    const notes = installAnkiStore();
+
+    const result = await execute(service, file);
+    expect(result.join(" ")).toContain('Could not find media file "Assets/Missing.PNG"');
+    expect(result.join(" ")).toContain("Check the file path and capitalization.");
+    expect(notes.size).toBe(0);
+    expect(AnkiConnectMock.requests.some((request) => request.action === "addNotes")).toBe(false);
+    expect(AnkiConnectMock.requests.some((request) => request.action === "storeMediaFile")).toBe(false);
+    expect(await app.vault.read(file)).toBe(content);
   });
 
   test("distinguishes identical filenames in different folders and preserves literal path text", async () => {

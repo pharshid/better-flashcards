@@ -28,6 +28,7 @@ export abstract class Card {
   inserted: boolean;
   mediaNames: string[];
   mediaBase64Encoded: string[];
+  mediaFilenames: string[];
   oldTags: string[];
   oldId: number;
   containsCode: boolean;
@@ -58,6 +59,7 @@ export abstract class Card {
     this.inserted = inserted;
     this.mediaNames = mediaNames;
     this.mediaBase64Encoded = [];
+    this.mediaFilenames = [];
     this.oldTags = [];
     this.oldId = null;
     this.containsCode = containsCode;

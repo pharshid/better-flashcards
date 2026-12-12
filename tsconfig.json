@@ -1,4 +1,4 @@
-{ 
+{
   "compilerOptions": {
     "inlineSourceMap": true,
     "inlineSources": true,
@@ -26,7 +26,8 @@
       "dom",
       "es2018",
       "scripthost",
-      "ES2020.String"
+      "ES2020.String",
+      "ES2022.Error"
 
     ],
   },
